@@ -13,12 +13,13 @@ const src = [
   'const crcA5 = makeCrc(0x35769521);',
   'const A5_MAX = 237;',
   'const A5_RASTER_OVERHEAD = 26;',
+  'const BLE_WRITE_MAX = 512;',
   grab('makeCrc'), grab('packA5'), grab('buildA5'), grab('parseA5'), grab('parseA5Payload'),
-  grab('parseTlv'), grab('buildPrintData'), grab('chunkSize'), grab('packRows'), grab('toMono'),
-  'export {makeCrc,packA5,buildA5,parseA5,parseA5Payload,parseTlv,buildPrintData,chunkSize,packRows,toMono};'
+  grab('parseTlv'), grab('buildPrintData'), grab('autoRows'), grab('chunkSize'), grab('packRows'), grab('toMono'),
+  'export {makeCrc,packA5,buildA5,parseA5,parseA5Payload,parseTlv,buildPrintData,autoRows,chunkSize,packRows,toMono};'
 ].join('\n');
 const mod = await import('data:text/javascript;base64,' + Buffer.from(src).toString('base64'));
-const { makeCrc, packA5, buildA5, parseA5, parseA5Payload, parseTlv, buildPrintData, chunkSize, packRows, toMono } = mod;
+const { makeCrc, packA5, buildA5, parseA5, parseA5Payload, parseTlv, buildPrintData, autoRows, chunkSize, packRows, toMono } = mod;
 const crcA5 = makeCrc(0x35769521);
 const hex = a => Array.from(a).map(b => b.toString(16).padStart(2, '0')).join('');
 let fail = 0;
@@ -57,6 +58,13 @@ eq('chunkSize(72,17)=1224', chunkSize(72, 17), 1224);
 eq('chunkSize(48,17)=816', chunkSize(48, 17), 816);
 eq('chunkSize 整行对齐', chunkSize(108, 17) % 108 === 0 ? 'ok' : 'bad', 'ok');
 
+/* 5b. 浏览器单次写上限 512 字节 → 自动行数必须让整帧 ≤512 */
+eq('autoRows(108)=4（帧长 458 ≤ 512）', autoRows(108), 4);
+eq('autoRows(108) 帧长 ≤ 512', chunkSize(108, 'auto') + 26 <= 512 ? 'ok' : 'bad', 'ok');
+eq('autoRows(72)=6', autoRows(72), 6);
+eq('autoRows(118)=4', autoRows(118), 4);
+eq('autoRows(48)=10', autoRows(48), 10);
+
 /* 6. 往返解析 */
 const fr = packA5(p1), pf = parseA5(fr);
 eq('parseA5 往返成功', pf ? 'ok' : 'null', 'ok');
@@ -76,4 +84,4 @@ const mono = new Uint8Array([1,0,1,0,0,1,0,1, 0,0,0,0,0,0,0,0]);
 const rows = packRows(mono, 16, 1);
 eq('MSB-first 行打包', hex(rows[0]), 'a500');
 
-console.log(fail ? ('\n✗ ' + fail + ' 项不一致') : '\n✓ 全部 20 项与权威实现逐字节一致');
+console.log(fail ? ('\n✗ ' + fail + ' 项不一致') : '\n✓ 全部 25 项与权威实现逐字节一致');
