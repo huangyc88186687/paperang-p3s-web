@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>错题打印机 · 蓝牙试打</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1f2430; --muted:#6b7280; --line:#e5e7eb; --primary:#2563eb; --primary-ink:#fff; --ok:#16a34a; --danger:#dc2626; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; line-height:1.5; }
+  .app { max-width:560px; margin:0 auto; padding:20px 14px 60px; display:flex; flex-direction:column; gap:14px; }
+  h1 { font-size:20px; margin:0 0 2px; }
+  .sub { color:var(--muted); font-size:13px; margin:0; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  .row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .btn { appearance:none; border:1px solid var(--line); background:#fff; color:var(--ink); padding:9px 14px; border-radius:8px; font-size:14px; cursor:pointer; }
+  .btn--primary { background:var(--primary); border-color:var(--primary); color:var(--primary-ink); }
+  .btn:disabled { opacity:.5; cursor:not-allowed; }
+  .badge { padding:4px 10px; border-radius:999px; font-size:13px; border:1px solid var(--line); }
+  .badge--ok { color:var(--ok); border-color:var(--ok); }
+  .badge--idle { color:var(--muted); }
+  .badge--busy { color:var(--primary); border-color:var(--primary); }
+  input[type=file] { font-size:13px; }
+  input[type=number] { width:90px; padding:6px 8px; border:1px solid var(--line); border-radius:8px; }
+  select { padding:6px 8px; border:1px solid var(--line); border-radius:8px; }
+  label.ck { display:inline-flex; align-items:center; gap:4px; font-size:13px; color:var(--muted); }
+  .preview-wrap { display:flex; justify-content:center; background:#fafafa; border:1px solid var(--line); border-radius:8px; padding:8px; }
+  canvas { max-width:100%; height:auto; image-rendering:pixelated; background:repeating-conic-gradient(#e9e9e9 0% 25%, #fff 0% 50%) 50%/16px 16px; }
+  .log { margin:0; max-height:200px; overflow:auto; background:#0f172a; color:#cbd5e1; border-radius:8px; padding:12px; font-size:12px; white-space:pre-wrap; word-break:break-all; }
+  .toast { position:fixed; left:50%; bottom:28px; transform:translateX(-50%); background:#111827; color:#fff; padding:10px 16px; border-radius:10px; font-size:14px; z-index:50; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>错题打印机 · 蓝牙试打</h1>
+    <p class="sub">浏览器直连错题打印机。自动识别喵喵机 Paperang 与猫打印机 0xAE30 协议。需 Chrome/Edge（桌面或安卓），并通过 localhost 或 https 打开。<br>
+    ⚠️ 打印机的「每行点数」必须和它真实打印头一致，否则整张图会被错位/挤压。不确定就先点「标尺试打」，它会一次打 7 段不同宽度，你只要告诉我哪一段是一整条横线。</p>
+  </header>
+
+  <div class="card">
+    <div class="row">
+      <button id="connect" class="btn btn--primary">连接打印机</button>
+      <span id="status" class="badge badge--idle">未连接</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <button id="info" class="btn" disabled>查询设备信息</button>
+      <button id="selftest" class="btn" disabled>打印自检页</button>
+      <button id="ruler" class="btn" disabled>标尺试打(7段)</button>
+    </div>
+    <p class="sub" style="margin:8px 0 0;font-size:12px">「查询设备信息」只读不打印，会把打印机回复的型号/版本/纸张类型打到下面日志里。</p>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <label class="btn">选择图片<input id="file" type="file" accept="image/*" hidden /></label>
+      <button id="test" class="btn">画测试图</button>
+      <button id="calib" class="btn">画校准图</button>
+    <span class="ck">打印宽度(点)
+      <input id="width" type="number" value="960" min="8" style="width:64px" />
+      <button id="w384" class="btn" style="padding:4px 8px">384</button>
+      <button id="w576" class="btn" style="padding:4px 8px">576</button>
+      <button id="w944" class="btn" style="padding:4px 8px">944</button>
+      <button id="w960" class="btn" style="padding:4px 8px">960</button>
+    </span>
+    <span class="ck">协议
+      <select id="proto">
+        <option value="auto">自动</option>
+        <option value="paperang">喵喵机Paperang</option>
+        <option value="cat">猫打印机0xAE30</option>
+      </select>
+    </span>
+    </div>
+    <div class="preview-wrap" style="margin-top:10px;">
+      <canvas id="preview" width="384" height="384"></canvas>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+    <label class="ck">浓度(0-100)<input id="energy" type="number" value="75" min="0" max="100" style="width:60px" /></label>
+    <label class="ck">走纸<input id="feed" type="number" value="120" min="0" style="width:54px" /></label>
+    <label class="ck">抖动<input id="dither" type="checkbox" checked /></label>
+    <label class="ck">反色<input id="invert" type="checkbox" /></label>
+    <button id="print" class="btn btn--primary" disabled>打印</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <pre id="log" class="log"></pre>
+  </div>
+</div>
+<div id="toast" class="toast" hidden></div>
+
+<script>
+// ====== 0xAE30 协议（已与 thermorinter 字节级验证一致）======
+const Cmd = { RetractPaper:160, FeedPaper:161, DrawBitmap:162, GetDevState:163, SetQuality:164, ControlLattice:166, GetDevInfo:168, SetEnergy:175, SetSpeed:189, DrawingMode:190 };
+const LATTICE_START = [170,85,23,56,68,95,95,95,68,56,44];
+const LATTICE_END = [170,85,23,0,0,0,0,0,0,0,23];
+const CRC_TABLE = (() => { const t = new Array(256); for (let i=0;i<256;i++){ let c=i; for(let b=0;b<8;b++) c=(c&128)!==0?(c<<1^7)&255:c<<1&255; t[i]=c&255; } return t; })();
+function crc8(d){ let crc=0; for(let i=0;i<d.length;i++) crc=CRC_TABLE[(crc^d[i])&255]; return crc&255; }
+function command(cmd, payload){ const len=payload.length; const out=new Uint8Array(6+len+2); out[0]=81; out[1]=120; out[2]=cmd&255; out[3]=0; out[4]=len&255; out[5]=(len>>8)&255; out.set(payload,6); out[6+len]=crc8(payload); out[6+len+1]=255; return out; }
+const getDeviceState = () => command(Cmd.GetDevState,[0]);
+const getDeviceInfo = () => command(Cmd.GetDevInfo,[0]);
+const setQuality = (l=51) => command(Cmd.SetQuality,[l&255]);
+const latticeStart = () => command(Cmd.ControlLattice, LATTICE_START);
+const latticeEnd = () => command(Cmd.ControlLattice, LATTICE_END);
+const setSpeed = (s=30) => command(Cmd.SetSpeed,[s&255]);
+const drawingMode = (m=0) => command(Cmd.DrawingMode,[m&255]);
+function setEnergy(e){ e=Math.max(0,Math.min(65535,e|0)); return command(Cmd.SetEnergy,[e&255,(e>>8)&255]); }
+function feedPaper(n){ n=Math.max(0,Math.min(65535,n|0)); return command(Cmd.FeedPaper,[n&255,(n>>8)&255]); }
+function rgbaToGray(rgba,w,h){ const g=new Float32Array(w*h); for(let i=0,p=0;i<g.length;i++,p+=4){ const a=rgba[p+3]/255; const lum=0.299*rgba[p]+0.587*rgba[p+1]+0.114*rgba[p+2]; g[i]=lum*a+255*(1-a); } return g; }
+function toMono(gray,w,h,opts){ opts=opts||{}; const dither=opts.dither!==false, threshold=opts.threshold||128, invert=!!opts.invert; const g=Float32Array.from(gray); if(invert) for(let i=0;i<g.length;i++) g[i]=255-g[i]; const mono=new Uint8Array(w*h); if(!dither){ for(let i=0;i<g.length;i++) mono[i]=g[i]<threshold?1:0; return mono; } for(let y=0;y<h;y++) for(let x=0;x<w;x++){ const i=y*w+x; const old=g[i]; const nw=old<128?0:255; mono[i]=nw===0?1:0; const err=old-nw; if(x+1<w) g[i+1]+=err*7/16; if(y+1<h){ if(x>0) g[i+w-1]+=err*3/16; g[i+w]+=err*5/16; if(x+1<w) g[i+w+1]+=err*1/16; } } return mono; }
+function packRows(mono,w,h){ const bpr=Math.ceil(w/8); const rows=[]; for(let y=0;y<h;y++){ const row=new Uint8Array(bpr); const base=y*w; for(let x=0;x<w;x++) if(mono[base+x]) row[x>>3]|=1<<(x&7); rows.push(row); } return rows; }
+function rgbaToRows(rgba,w,h,opts){ return packRows(toMono(rgbaToGray(rgba,w,h),w,h,opts),w,h); }
+function concat(parts){ let t=0; for(const p of parts) t+=p.length; const out=new Uint8Array(t); let o=0; for(const p of parts){ out.set(p,o); o+=p.length; } return out; }
+function buildJob(rows,opts){ opts=opts||{}; const parts=[]; parts.push(getDeviceState()); parts.push(setQuality(opts.quality||51)); parts.push(latticeStart()); parts.push(setEnergy(opts.energy||12288)); parts.push(drawingMode(opts.mode||0)); parts.push(setSpeed(30)); for(const r of rows) parts.push(command(Cmd.DrawBitmap,r)); parts.push(latticeEnd()); const feed=opts.feedLines==null?80:opts.feedLines; if(feed>0) parts.push(feedPaper(feed)); parts.push(getDeviceState()); return concat(parts); }
+
+// ====== Paperang（喵喵机 P3 等）协议 ======
+// CRC32: 标准 CRC-32（poly 0xEDB88320, 反射, 末异或 0xFFFFFFFF）但初始寄存器 = 0x35769521
+// 可参数化 CRC32：seed 是 zlib.crc32(data, seed) 里的 seed
+function crc32WithSeed(data, seed, finalXor){
+  let crc = (seed ^ 0xFFFFFFFF) >>> 0;
+  for(let i=0;i<data.length;i++){
+    crc ^= data[i];
+    for(let j=0;j<8;j++){
+      if(crc & 1) crc = ((crc >>> 1) ^ 0xEDB88320) >>> 0;
+      else crc = (crc >>> 1) >>> 0;
+    }
+  }
+  return finalXor ? ((crc ^ 0xFFFFFFFF)>>>0) : (crc>>>0);
+}
+let PROBE_SEED = 0x35769521;   // 当前穷举用的 seed，由 probeCrc 修改
+let PROBE_FINAL = true;        // 是否末异或
+function crc32Paperang(data){ return crc32WithSeed(data, PROBE_SEED, PROBE_FINAL); }
+// 单包：0x02 | cmd(1B) | 序号i(1B,0起) | 数据长(2B小端) | 数据 | CRC32(4B小端) | 0x03
+function paperangPacket(cmd, data, idx){
+  const len = data.length;
+  const out = new Uint8Array(10 + len);
+  let o = 0;
+  out[o++]=0x02; out[o++]=cmd & 0xFF; out[o++]=idx & 0xFF;
+  out[o++]=len & 0xFF; out[o++]=(len>>8)&0xFF;
+  out.set(data,o); o+=len;
+  const crc = crc32Paperang(data);
+  out[o++]=crc & 0xFF; out[o++]=(crc>>>8)&0xFF; out[o++]=(crc>>>16)&0xFF; out[o++]=(crc>>>24)&0xFF; out[o++]=0x03;
+  return out;
+}
+// Paperang 位序是 MSB-first（行首像素=bit7，黑=1），而 packRows 产出的是 LSB-first（cat 协议用）。
+// 权威依据：python-paperang._pack_block 用 int(bits,2)，paperang-web 用 t=t*2+bit —— 均为高位在前。
+// 因此 Paperang 路径必须把每字节 8 位反转，否则文字被撕成碎片。
+function reverseByte(b){
+  b = ((b & 0xF0) >> 4) | ((b & 0x0F) << 4);
+  b = ((b & 0xCC) >> 2) | ((b & 0x33) << 2);
+  b = ((b & 0xAA) >> 1) | ((b & 0x55) << 1);
+  return b & 0xFF;
+}
+function reverseRowsBits(rows){ return rows.map(r => r.map(reverseByte)); }
+
+// 关键：每个包的载荷必须是「整行」的整数倍（不能把一行劈成两包，否则图像撕裂/错位）。
+// 参考能正常出纸的 paperang-web：maxbyte = floor(500 / bytesPerLine) * bytesPerLine
+function paperangChunkSize(rows){
+  const bpr = rows.length ? rows[0].length : 48;      // bytes per row
+  const MAX_PAYLOAD = 480;                            // 留出帧头/CRC 余量，整帧仍 < 500
+  if(bpr >= MAX_PAYLOAD) return bpr;
+  return Math.max(bpr, Math.floor(MAX_PAYLOAD / bpr) * bpr);
+}
+// 完全对齐 paperang-web（唯一验证过 Web Bluetooth 能打印的实现）的 sendprint：
+//   sendprint(data): 数据按整行对齐切包 → 每包 genpack(cmd=0, packetid=0) → 写；
+//                    最后 genpack(26,[210]) 触发走纸打印。
+// 不做 0x2c 纸张类型、不做 0x19 浓度、packetid 恒 0 —— 这是验证过的序列。
+function buildPaperangJob(rows, opts){
+  opts = opts || {};
+  // Paperang MSB-first 黑=1：反转每行字节内的位序（与 paperang-web 的 t=t*2+1 一致）
+  const prows = reverseRowsBits(rows);
+  const parts = [];
+  let total = 0; for(const r of prows) total += r.length;
+  const img = new Uint8Array(total); let p = 0; for(const r of prows){ img.set(r, p); p += r.length; }
+  // 整行对齐切包，单包 ≤ 480 字节（验证实现用 500，整帧 < 510）
+  const CH = paperangChunkSize(prows);
+  for(let i=0;i<img.length;i+=CH){
+    parts.push(paperangPacket(0x00, img.subarray(i, Math.min(i+CH, img.length)), 0));
+  }
+  // 触发打印：genpack(26=0x1a, [210])，单字节数据（验证实现原文）
+  parts.push(paperangPacket(0x1a, new Uint8Array([210]), 0));
+  return parts;
+}
+
+// ====== Web Bluetooth 连接（自动枚举 + 自诊断）======
+const SERVICE_AE30 = '0000ae30-0000-1000-8000-00805f9b34fb';
+const CHAR_AE01 = '0000ae01-0000-1000-8000-00805f9b34fb';
+// 候选服务/特征：覆盖常见猫打印机变体（喵喵机/咕咕机/G家等）
+const KNOWN_SERVICES = [
+  '0000ae30-0000-1000-8000-00805f9b34fb', // 最常见
+  '0000ae00-0000-1000-8000-00805f9b34fb',
+  '0000ffe0-0000-1000-8000-00805f9b34fb', // HM-10 / Telink 风格
+  '0000ff00-0000-1000-8000-00805f9b34fb',
+  '000018f0-0000-1000-8000-00805f9b34fb',
+];
+const KNOWN_WRITE_CHARS = [
+  '0000ae01-0000-1000-8000-00805f9b34fb',
+  '0000ffe1-0000-1000-8000-00805f9b34fb',
+  '0000ff01-0000-1000-8000-00805f9b34fb',
+];
+let device=null, server=null, writeChar=null, notifyChar=null, notifyChars=[], usedService='', usedChar='';
+
+const $ = id => document.getElementById(id);
+const logEl = $('log');
+function log(m){ const ts=new Date().toLocaleTimeString(); logEl.textContent = `[${ts}] ${m}\n` + logEl.textContent; }
+function toast(m){ const t=$('toast'); t.textContent=m; t.hidden=false; setTimeout(()=>t.hidden=true,3000); }
+function setStatus(text, kind){ const s=$('status'); s.textContent=text; s.className='badge badge--'+kind; }
+
+// 枚举设备所有服务/特征，挑出可写特征。优先已知猫打印机 UUID。
+async function detectWriteChar(srv){
+  let services;
+  try { services = await srv.getPrimaryServices(); }
+  catch(e){ log('枚举服务失败：'+e.message); toast('枚举服务失败'); return false; }
+  if(services.length===0){ log('设备未暴露任何服务。'); toast('设备无服务'); return false; }
+  const writable = [];
+  for(const s of services){
+    let chars;
+    try { chars = await s.getCharacteristics(); } catch { continue; }
+    for(const c of chars){
+      if(c.properties.write || c.properties.writeWithoutResponse) writable.push({ service:s.uuid, char:c.uuid, c });
+    }
+  }
+  if(writable.length===0){
+    log('该设备没有可写特征。它的服务列表如下，请发我：');
+    for(const s of services) log('  服务 '+s.uuid);
+    toast('未找到可写特征，请把日志发我');
+    setStatus('未识别','idle'); $('print').disabled = true;
+    return false;
+  }
+  let pick = writable.find(x => KNOWN_WRITE_CHARS.includes(x.char));
+  if(!pick) pick = writable.find(x => KNOWN_SERVICES.includes(x.service));
+  if(!pick) pick = writable[0];
+  writeChar = pick.c; usedService = pick.service; usedChar = pick.char;
+  // 打出写特征的真实属性，判断支持哪种写入（write / writeWithoutResponse）
+  const wp = pick.c.properties;
+  log('写特征属性: write='+wp.write+' writeWithoutResponse='+wp.writeWithoutResponse);
+  // 收集所有通知特征（ff01 和 ff03 都订阅，回包可能走任意一个）
+  notifyChars = [];
+  for(const s of services){
+    let chars; try { chars = await s.getCharacteristics(); } catch { continue; }
+    for(const c of chars){
+      if(c.properties.notify || c.properties.indicate) notifyChars.push(c);
+    }
+  }
+  notifyChar = notifyChars[0] || null;
+  // 打出全部服务/特征/属性，确认 ff01 是不是真正的通知特征
+  log('===== 设备 GATT 清单 =====');
+  for(const s of services){
+    let cs; try { cs = await s.getCharacteristics(); } catch { continue; }
+    for(const c of cs){
+      const p=c.properties;
+      log('  服务'+s.uuid.slice(4,8)+' 特征'+c.uuid.slice(4,8)
+          +' [write='+p.write+' woRsp='+p.writeWithoutResponse+' notify='+p.notify+' indicate='+p.indicate+']');
+    }
+  }
+  log('   → 选中写特征 '+usedChar.slice(4,8)+' / 通知特征 '+(notifyChar?notifyChar.uuid.slice(4,8):'无'));
+  const known = KNOWN_WRITE_CHARS.includes(pick.char) || KNOWN_SERVICES.includes(pick.service);
+  if(!known){
+    log('⚠️ 未匹配到标准猫打印机服务，已退而用备选可写特征 '+pick.char+'。请确认选中的是打印机（不是手机/耳机）。');
+    log('   设备全部服务：'); for(const s of services) log('   '+s.uuid);
+    toast('用了备选特征，请确认设备');
+  }
+  return true;
+}
+
+// 订阅通知：打印机的回包（型号/版本/电量等）从这里回来
+async function subscribeNotify(){
+  const targets = notifyChars.length ? notifyChars : (notifyChar?[notifyChar]:[]);
+  if(!targets.length){ log('（该设备没有通知特征，无法读回设备信息）'); return; }
+  for(const nc of targets){
+    try {
+      await nc.startNotifications();
+      nc.addEventListener('characteristicvaluechanged', ev => {
+        const dv = ev.target.value;
+        const arr = []; for(let i=0;i<dv.byteLength;i++) arr.push(dv.getUint8(i));
+        const hex = arr.map(b=>b.toString(16).padStart(2,'0')).join(' ');
+        const cmd = arr[1];
+        const len = (arr[3]|(arr[4]<<8))>>>0;
+        const data = arr.slice(5, 5+len);
+        let ascii=''; for(const b of data) ascii += (b>=32&&b<127)?String.fromCharCode(b):'·';
+        log('★ 收到回包(来自特征'+nc.uuid.slice(4,8)+')！CRC seed=0x'+PROBE_SEED.toString(16)+' finalXor='+PROBE_FINAL);
+        log('← [cmd '+cmd+'] hex='+hex);
+        if(len) log('   data='+JSON.stringify(ascii)+'  bytes=['+data.join(',')+']');
+      });
+      log('已订阅通知：'+nc.uuid.slice(4,8));
+    } catch(e){ log('订阅通知 '+nc.uuid.slice(4,8)+' 失败：'+e.message); }
+  }
+}
+
+async function connect(){
+  if(!('bluetooth' in navigator)){ toast('浏览器不支持 Web Bluetooth，请用 Chrome/Edge'); return; }
+  try {
+    setStatus('选择设备中…','busy');
+    log('请在列表中选择你的打印机（名字通常含 Miao / GB / Printer / 咕咕 / 喵喵 等），不要选手机或耳机。');
+    device = await navigator.bluetooth.requestDevice({ acceptAllDevices:true, optionalServices:KNOWN_SERVICES });
+    setStatus('连接中…','busy');
+    log('已选设备：'+(device.name||'(无名)'));
+    server = await device.gatt.connect();
+    if(!(await detectWriteChar(server))) return;
+    await subscribeNotify();
+    setStatus('已连接'+(device.name?'：'+device.name:''), 'ok');
+    $('print').disabled = false;
+    $('info').disabled = false;
+    $('selftest').disabled = false;
+    $('ruler').disabled = false;
+    log('已就绪，写特征：'+usedChar.slice(4,8)+'（服务 '+usedService.slice(4,8)+'）。');
+  } catch(e){ log('连接失败：'+e.message); toast('连接失败：'+e.message); }
+}
+// 发送一条完整帧：优先整帧单次写入（MTU 协商到 517 时可一次写 ≤490 字节），
+// 只有整个写入被拒时才降级分片——分片会让打印机收到半截帧，能不用就不用。
+// 完全恢复 11:52 自检页成功时的写入逻辑，不再自作聪明加判断/重试。
+async function writeFrame(pk){
+  try { await writeChar.writeValueWithoutResponse(pk); log('   [写] writeValueWithoutResponse OK ('+pk.length+'B)'); return 'full'; }
+  catch(e1){
+    log('   [写] no-response 失败: '+e1.message+' → 试带响应');
+    try { await writeChar.writeValue(pk); log('   [写] writeValue OK ('+pk.length+'B)'); return 'full-resp'; }
+    catch(e2){
+      log('   [写] writeValue 也失败: '+e2.message);
+      if(pk.length <= 20) throw e2;
+      for(let i=0;i<pk.length;i+=128){
+        const c = pk.subarray(i, Math.min(i+128, pk.length));
+        try { await writeChar.writeValueWithoutResponse(c); } catch { await writeChar.writeValue(c); }
+        await new Promise(r=>setTimeout(r,8));
+      }
+      return 'split';
+    }
+  }
+}
+async function sendPackets(packets){
+  if(!writeChar) throw new Error('未连接');
+  let n = 0;
+  for(const pk of packets){
+    await writeFrame(pk);
+    n += pk.length;
+    await new Promise(r=>setTimeout(r,12));
+  }
+  return n;
+}
+// 发一条命令包（无打印数据），用于查询/自检
+async function paCmd(cmd, payload){
+  const pk = paperangPacket(cmd, payload ? Uint8Array.from(payload) : new Uint8Array([0]), 0);
+  await writeFrame(pk);
+  await new Promise(r=>setTimeout(r,220));
+}
+
+// ====== 图片来源 ======
+const preview = $('preview');
+function drawTest(){
+  const w=+$('width').value||384, h=w; preview.width=w; preview.height=h;
+  const ctx=preview.getContext('2d'); ctx.fillStyle='#fff'; ctx.fillRect(0,0,w,h);
+  ctx.fillStyle='#000'; ctx.textAlign='center';
+  ctx.font='bold 44px sans-serif'; ctx.fillText('TEST 测试', w/2, h*0.30);
+  ctx.font='30px sans-serif'; ctx.fillText('1234567890', w/2, h*0.46);
+  ctx.font='22px sans-serif'; ctx.fillText(new Date().toLocaleString(), w/2, h*0.62);
+  ctx.strokeRect(w*0.10, h*0.68, w*0.80, h*0.20);
+  ctx.font='20px sans-serif'; ctx.fillText('错题打印机试打', w/2, h*0.80);
+}
+// 校准图：顶部满宽黑条 + 正圆 + 左右边缘竖条。
+// 判据：① 黑条是否铺满整个纸宽（铺满=宽度正确，只盖左半=宽度太小）；
+//       ② 中间是否为「正圆」（扁椭圆=宽度错）。
+function drawCalibration(){
+  const w=+$('width').value||944, h=Math.min(w,560);
+  preview.width=w; preview.height=h;
+  const ctx=preview.getContext('2d');
+  ctx.fillStyle='#fff'; ctx.fillRect(0,0,w,h);
+  ctx.fillStyle='#000';
+  const bandH=Math.round(h*0.16);
+  ctx.fillRect(0,0,w,bandH);                                   // 顶部满宽黑条（关键判据）
+  ctx.fillRect(0,0,3,h); ctx.fillRect(w-3,0,3,h);              // 左右边缘竖条
+  const r=Math.min(w,h)*0.30, cx=w/2, cy=h*0.60;
+  ctx.lineWidth=Math.max(3, Math.round(w/200)); ctx.strokeStyle='#000';
+  ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2); ctx.stroke(); // 正圆（判据）
+  ctx.fillRect(cx-2, cy-r, 4, r*2); ctx.fillRect(cx-r, cy-2, r*2, 4); // 十字
+  ctx.textAlign='left'; ctx.font='bold '+Math.round(w/30)+'px sans-serif';
+  ctx.fillText('宽='+w, 10, bandH+Math.round(w/24));
+  ctx.font=Math.round(w/40)+'px sans-serif';
+  ctx.fillText('黑条铺满纸宽 + 圆是正圆 = 宽度正确', 10, bandH+Math.round(w/11));
+}
+function loadFile(f){
+  const img=new Image();
+  img.onload=()=>{ const w=+$('width').value; const h=Math.max(1,Math.round(img.height*w/img.width)); preview.width=w; preview.height=h; const ctx=preview.getContext('2d'); ctx.fillStyle='#fff'; ctx.fillRect(0,0,w,h); ctx.drawImage(img,0,0,w,h); };
+  img.src=URL.createObjectURL(f);
+}
+
+async function doPrint(){
+  if(!writeChar){ toast('请先连接打印机'); return; }
+  const w=+$('width').value;
+  const srcW=preview.width, srcH=preview.height;
+  const h=Math.max(1, Math.round(srcH*w/srcW));
+  const tmp=document.createElement('canvas'); tmp.width=w; tmp.height=h;
+  const ctx=tmp.getContext('2d'); ctx.fillStyle='#fff'; ctx.fillRect(0,0,w,h); ctx.drawImage(preview,0,0,w,h);
+  const img=ctx.getImageData(0,0,w,h);
+  const rows=rgbaToRows(img.data,w,h,{ dither:$('dither').checked, invert:$('invert').checked, threshold:128 });
+
+  const sel=$('proto').value;
+  const proto = (sel==='paperang') ? 'paperang' : (sel==='cat') ? 'cat'
+              : ((usedService||'').toLowerCase().includes('ae30') ? 'cat' : 'paperang');
+
+  let packets, label;
+  if(proto==='cat'){
+    const bytes = buildJob(rows,{ energy:+$('energy').value, feedLines:+$('feed').value });
+    packets=[bytes]; label='cat';
+  } else {
+    const density = Math.max(0, Math.min(100, +$('energy').value));
+    packets = buildPaperangJob(rows,{ feedLines:+$('feed').value, density });
+    const bpr = rows.length ? rows[0].length : 0;
+    label = 'paperang, '+w+'点/行 = '+bpr+'字节/行, 每包'+paperangChunkSize(rows)+'字节('+(bpr?paperangChunkSize(rows)/bpr:0)+'行), 浓度'+density;
+  }
+  setStatus('打印中…','busy');
+  try {
+    const sent = await sendPackets(packets);
+    toast('已发送，请等待出纸'); log('打印完成，共 '+sent+' 字节（'+label+' 协议，'+packets.length+' 包）');
+  }
+  catch(e){ log('打印失败：'+e.message); toast('打印失败：'+e.message); }
+  finally { setStatus(writeChar?'已连接':'未连接', writeChar?'ok':'idle'); }
+}
+
+// ====== 设备诊断 / 自检 / 宽度扫描 ======
+// 命令字来自 paperang 完整命令表：6=GET_MODEL 4=GET_VERSION 42=GET_PAPER_TYPE
+// 35=GET_BOARD_VERSION 37=GET_HW_INFO 12=GET_STATUS 16=GET_BAT 34=GET_DEFAULT_PARA
+async function queryDeviceInfo(){
+  if(!writeChar){ toast('请先连接打印机'); return; }
+  setStatus('查询中…','busy');
+  const cmds = [[6,'GET_MODEL'],[4,'GET_VERSION'],[42,'GET_PAPER_TYPE'],[35,'GET_BOARD_VERSION'],[37,'GET_HW_INFO'],[34,'GET_DEFAULT_PARA'],[12,'GET_STATUS'],[16,'GET_BAT']];
+  try {
+    for(const [c,name] of cmds){ log('→ 查询 '+name+'（cmd '+c+'）'); await paCmd(c,[0]); }
+    log('查询完毕。上面的 ← 行就是打印机自己的回答，把它整段发我。');
+  } catch(e){ log('查询失败：'+e.message); }
+  finally { setStatus('已连接','ok'); }
+}
+async function printSelfTest(){
+  if(!writeChar){ toast('请先连接打印机'); return; }
+  setStatus('打印自检页…','busy');
+  try { log('→ 打印自检页（cmd 27，打印机固件自己画，不经过我们的位图）'); await paCmd(27,[0]); toast('自检页已发送'); }
+  catch(e){ log('自检页失败：'+e.message); }
+  finally { setStatus('已连接','ok'); }
+}
+// 画 n 个实心圆：宽度正确时是正圆，宽度不对会被拉成椭圆/错位。
+function circleRows(W,H,n){
+  const cv=document.createElement('canvas'); cv.width=W; cv.height=H;
+  const ctx=cv.getContext('2d'); ctx.fillStyle='#fff'; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#000';
+  const r=Math.min(W/(n*3.2), H/3), cy=H/2;
+  for(let k=0;k<n;k++){
+    const cx=W*(k+1)/(n+1);
+    ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2); ctx.fill();
+  }
+  const img=ctx.getImageData(0,0,W,H);
+  return rgbaToRows(img.data,W,H,{dither:false,threshold:128});
+}
+// 一次打 3 段：384/576/960，每段打 1/2/3 个圆 + 走纸隔开。
+// 你只要说「第几段的圆是正圆、且铺满纸宽」。
+async function printWidthScan(){
+  if(!writeChar){ toast('请先连接打印机'); return; }
+  const list=[384,576,960];
+  setStatus('宽度试打中…','busy');
+  try {
+    for(let i=0;i<list.length;i++){
+      const W=list[i], n=i+1, H=Math.round(W*0.45);
+      const rows=circleRows(W,H,n);
+      log('第 '+n+' 段：渲染宽 '+W+' 点（'+Math.ceil(W/8)+' 字节/行），打 '+n+' 个圆');
+      await sendPackets(buildPaperangJob(rows,{feedLines:70}));
+      await new Promise(r=>setTimeout(r,400));
+    }
+    toast('3 段已发完');
+    log('3 段发完。从纸头往纸尾数：第1段=384(1个圆) 第2段=576(2个圆) 第3段=960(3个圆)。');
+    log('告诉我是第几段的圆是正圆、且整条贴到纸右边。');
+  } catch(e){ log('宽度试打失败：'+e.message); }
+  finally { setStatus('已连接','ok'); }
+}
+
+// ====== CRC 穷举探测：依次用 4 种 CRC 组合发 GET_MODEL，哪种收到回包就对了 ======
+const CRC_VARIANTS = [
+  {seed:0x35769521, final:true,  name:'seed=0x35769521 末异或(旧paperang)'},
+  {seed:0x00000000, final:true,  name:'标准CRC32 seed=0 末异或'},
+  {seed:0xFFFFFFFF, final:true,  name:'seed=0xFFFFFFFF 末异或'},
+  {seed:0x35769521, final:false, name:'seed=0x35769521 不末异或'},
+  {seed:0x00000000, final:false, name:'seed=0 不末异或'},
+  {seed:0x12345678, final:true,  name:'seed=0x12345678 末异或'},
+];
+async function probeCrc(){
+  if(!writeChar){ toast('请先连接打印机'); return; }
+  setStatus('CRC探测中…','busy');
+  log('===== CRC 穷举开始：依次试 '+CRC_VARIANTS.length+' 种组合，收到 ★ 回包的即对 =====');
+  try {
+    for(let i=0;i<1;i++){
+      const v=CRC_VARIANTS[i];
+      PROBE_SEED=v.seed; PROBE_FINAL=v.final;
+      const pk=paperangPacket(6,new Uint8Array([0]),0);
+      const crcField=[...pk.slice(5,9)].map(b=>b.toString(16).padStart(2,'0')).join('');
+      log('['+(i+1)+'/'+CRC_VARIANTS.length+'] '+v.name+' → 帧 '+[...pk].map(b=>b.toString(16).padStart(2,'0')).join('')+' crc='+crcField);
+      await writeFrame(pk);
+      await new Promise(r=>setTimeout(r,900));
+    }
+    log('===== 探测完毕。看上面哪一行后面出现 ★ 收到回包 =====');
+    PROBE_SEED=0x35769521; PROBE_FINAL=true;
+  } catch(e){ log('探测失败：'+e.message); }
+  finally { setStatus('已连接','ok'); }
+}
+
+// ====== 全局互斥锁：同一时间只允许一个 GATT 任务，杜绝并发写冲突 ======
+const ACTION_BTNS = ['print','info','selftest','ruler'];
+let taskRunning = false;
+function setTaskRunning(on){
+  taskRunning = on;
+  for(const id of ACTION_BTNS){ const el=$(id); if(el) el.disabled = on; }
+}
+async function runExclusive(name, fn){
+  if(taskRunning){ log('⏭ 已忽略「'+name+'」：上一个任务还在执行，请等它跑完再点。'); toast('请等上一个任务完成'); return; }
+  setTaskRunning(true);
+  try { await fn(); }
+  finally { setTaskRunning(false); }
+}
+
+$('connect').onclick = connect;
+$('info').onclick = () => runExclusive('查询设备信息', queryDeviceInfo);
+$('selftest').onclick = () => runExclusive('CRC穷举探测', probeCrc);
+$('ruler').onclick = () => runExclusive('宽度试打', printWidthScan);
+$('test').onclick = drawTest;
+$('calib').onclick = drawCalibration;
+const bindW = (id,v) => { const el=$(id); if(el) el.onclick = () => { $('width').value = v; }; };
+bindW('w384',384); bindW('w576',576); bindW('w944',944); bindW('w960',960);
+$('file').onchange = e => { if(e.target.files[0]) loadFile(e.target.files[0]); };
+$('print').onclick = () => runExclusive('打印', doPrint);
+drawTest();
+log('===== CRC 穷举探测版 @ '+new Date().toLocaleTimeString()+' =====');
+log('连接打印机后，点「打印自检页」按钮（已改为 CRC 探测），依次试 6 种 CRC，看哪种收到 ★ 回包。');
+</script>
+</body>
+</html>

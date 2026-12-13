@@ -1,0 +1,29 @@
+# 依赖与构建产物
+node_modules/
+dist/
+*.local
+
+# 环境
+.env
+.env.*
+!.env.example
+
+# 系统
+.DS_Store
+Thumbs.db
+
+# 抓包 / 日志（含设备数据，不入库）
+*.log
+*.bin
+bt_dump*
+bugreport*
+captured_btsnoop*
+snoop_from_dump*
+hci_blob*
+
+# 逆向产物与第三方源码（不随本仓库分发）
+ref/
+
+# 内部调试稿
+PROVEN_1152.html
+standalone.html
