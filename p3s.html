@@ -106,6 +106,24 @@
     </div>
     <div class="hr"></div>
     <div class="row">
+      <label class="ck">每包行数
+        <select id="rowsper">
+          <option value="0" selected>自动（帧 ≤237B）</option>
+          <option value="1">1 行</option>
+          <option value="2">2 行（帧 262B）</option>
+          <option value="4">4 行（帧 498B，需固件支持大帧）</option>
+        </select>
+      </label>
+      <label class="ck">包间延时<input id="gap" type="number" value="12" min="0" max="500" /> ms</label>
+      <label class="ck"><input id="waitack" type="checkbox" checked /> 逐包等打印机回应（背压）</label>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <button id="presetFast" class="btn" disabled>流畅预设（4行/包·不等回应）</button>
+      <button id="presetSafe" class="btn" disabled>稳妥预设（1行/包·等回应）</button>
+      <span id="stat" class="ck" style="font-size:12px">统计：未打印</span>
+    </div>
+    <div class="hr"></div>
+    <div class="row">
       <label class="btn">选择图片<input id="file" type="file" accept="image/*" hidden /></label>
       <button id="test" class="btn">画测试图</button>
       <button id="calib" class="btn">画校准图</button>
@@ -253,9 +271,14 @@ function buildPrintData(data, chunkNumber, widthBytes, final){
   args.set(data,12);
   return buildA5(0x05, 0x1B, args, final?0x03:0x01);
 }
-function chunkSize(widthBytes){
-  const maxData=A5_MAX-A5_RASTER_OVERHEAD;
-  return Math.max(1, Math.floor(maxData/widthBytes))*widthBytes;
+/* 切包：每包 rows 行光栅。帧长随行数放大，超出部分靠 BLE MTU 分片。
+   rows 省略时按 237B 上限取最大整行数。 */
+function chunkSize(widthBytes, rows, maxFrame){
+  const limit=(maxFrame||A5_MAX)-A5_RASTER_OVERHEAD;
+  const max=Math.max(widthBytes, Math.floor(limit/widthBytes)*widthBytes);
+  if(!rows) return max;
+  const want=rows*widthBytes;
+  return want<=limit ? want : max;
 }
 
 /* ==========================================================================
@@ -264,6 +287,7 @@ function chunkSize(widthBytes){
 const SERVICE='0000ff00-0000-1000-8000-00805f9b34fb';
 let device=null, server=null, writeChar=null;
 let notifyChars=[], notes=[], proto='a5', busy=false;
+let sentPackets=0, gotReplies=0, t0=0;
 
 const $=id=>document.getElementById(id);
 const logEl=$('log');
@@ -289,7 +313,7 @@ async function connect(){
     await discover();
     await subscribeAll();
     setStatus('已连接'+(device.name?'：'+device.name:''),'ok');
-    ['probe','print','feed','qcap','qver','qsn','qbat','wcmp','half'].forEach(id=>$(id).disabled=false);
+    ['probe','print','feed','qcap','qver','qsn','qbat','wcmp','half','presetFast','presetSafe'].forEach(id=>$(id).disabled=false);
     log('就绪。先点「探测 A5 + 读设备信息」确认这台机器认不认 A5。');
   }catch(e){ log('连接失败：'+e.message); toast('连接失败：'+e.message); setStatus('未连接','idle'); }
 }
@@ -327,6 +351,7 @@ async function subscribeAll(){
         const dv=ev.target.value, arr=new Uint8Array(dv.byteLength);
         for(let i=0;i<dv.byteLength;i++) arr[i]=dv.getUint8(i);
         notes.push(arr);
+        gotReplies++;
         const f=parseA5(arr);
         if(f){
           const p=parseA5Payload(f.payload);
@@ -505,8 +530,11 @@ async function printBitmap(rows, widthBytes, label){
   const bpr=rows.length?rows[0].length:widthBytes;
   const total=rows.reduce((s,r)=>s+r.length,0);
   const img=new Uint8Array(total); let p=0; for(const r of rows){ img.set(r,p); p+=r.length; }
-  const CH=chunkSize(widthBytes);
-  log('打印：'+label+'  '+bpr+' 字节/行 × '+rows.length+' 行 = '+total+' 字节，每包 '+CH+' 字节（'+(CH/bpr)+' 行）');
+  const rowsW=+$('rowsper').value||0;
+  const maxFrame=rowsW>0 ? (A5_RASTER_OVERHEAD + rowsW*widthBytes) : A5_MAX;
+  const CH=chunkSize(widthBytes, rowsW>0?rowsW:undefined, maxFrame);
+  const frameLen=CH+A5_RASTER_OVERHEAD;
+  log('打印：'+label+'  '+bpr+' 字节/行 × '+rows.length+' 行 = '+total+' 字节，每包 '+CH+' 字节（'+(CH/bpr)+' 行，帧长 '+frameLen+'）');
 
   const density=Math.max(0,Math.min(100,+$('density').value||75));
 
@@ -530,17 +558,44 @@ async function printBitmap(rows, widthBytes, label){
   await pushA5(new Uint8Array([0x05,0x0F,0x01,0x00,0x00]), 260);
   await pushA5(new Uint8Array([0x05,0x19,0x01,0x00,0x00]), 260);
 
+  sentPackets=0; gotReplies=0; t0=Date.now(); updateStat();
   let n=1;
   for(let i=0;i<img.length;i+=CH){
     const chunk=img.subarray(i, Math.min(i+CH,img.length));
     const final=(i+CH>=img.length);
-    await pushA5(buildPrintData(chunk,n,widthBytes,final), 12);
+    await pushRaster(buildPrintData(chunk,n,widthBytes,final));
     n++;
-    if(n%40===0) log('  已发 '+(n-1)+' 包…');
+    if(n%20===0){ log('  已发 '+(n-1)+' 包…（回应 '+gotReplies+'）'); updateStat(); }
   }
   // 结束
   await pushA5(new Uint8Array([0x05,0x22,0x01,0x02,0x00,0x00,0x00]), 700);
+  updateStat();
   log('A5：打印数据发完（'+n+' 包），已发送结束指令。');
+}
+/* 光栅包发送：可选背压（等打印机回应再发下一包），避免打印机来不及而丢行 */
+async function pushRaster(payload){
+  const bytes=packA5(payload);
+  const before=notes.length;
+  await gatt(()=>writeRaw(bytes));
+  sentPackets++;
+  if($('waitack').checked){
+    const to=Date.now()+400;
+    while(Date.now()<to){
+      if(notes.length>before) break;
+      await sleep(8);
+    }
+  }
+  if(notes.length>400) notes.splice(0, notes.length-300);
+  const gap=Math.max(0,+$('gap').value||0);
+  if(gap>0) await sleep(gap);
+}
+function updateStat(){
+  const el=$('stat'); if(!el) return;
+  if(!sentPackets){ el.textContent='统计：未打印'; return; }
+  const sec=((Date.now()-t0)/1000).toFixed(1);
+  const rate=(sentPackets/Math.max(0.1,sec)).toFixed(1);
+  el.textContent='统计：已发 '+sentPackets+' 包，收到 '+gotReplies+' 次回应，用时 '+sec+'s（'+rate+' 包/s）'+
+    (gotReplies<sentPackets?'  ← 回应少于包数，可能丢包':'');
 }
 async function pushLegacy(cmd, data, idx, pause){
   await gatt(()=>writeRaw(legacyFrame(cmd, data, idx)));
@@ -684,6 +739,13 @@ $('test').onclick=drawTest;
 $('calib').onclick=drawCalibration;
 $('wcmp').onclick=printWidthCompare;
 $('half').onclick=printHalfSplit;
+$('presetFast').onclick=()=>setPreset(true);
+$('presetSafe').onclick=()=>setPreset(false);
+function setPreset(fast){
+  if(fast){ $('rowsper').value='4'; $('gap').value='0';  $('waitack').checked=false; }
+  else    { $('rowsper').value='1'; $('gap').value='12'; $('waitack').checked=true;  }
+  log('已切换预设：'+(fast?'流畅 —— 4 行/包（帧 498B）、不等回应、零延时':'稳妥 —— 1 行/包（帧 144B）、逐包等回应、12ms 延时'));
+}
 $('qcap').onclick=()=>queryA5(0x01,0x01).then(r=>log('能力：'+(r?hex(r.args):'无回应')));
 $('qver').onclick=()=>queryA5(0x01,0x15).then(r=>log('版本：'+(r?(firstText(r.args)||hex(r.args)):'无回应')));
 $('qsn').onclick =()=>queryA5(0x01,0x02).then(r=>log('SN：'+(r?(firstText(r.args)||hex(r.args)):'无回应')));
