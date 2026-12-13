@@ -55,7 +55,8 @@
 <div class="app">
   <header>
     <h1>错题打印机 P3S · A5 协议测试台</h1>
-    <p class="sub">P3S 走 A5 协议族（A5 01 | len | payload | CRC32 | 5A）。<b>行宽 864 点 = 108 字节</b>（官方 App 能力 JSON 里的 TPHotSpotNum=864 / PaperWidth 79）。Chrome / Edge，需 localhost 或 https。</p>
+    <p class="sub">P3S 走 A5 协议族（A5 01 | len | payload | CRC32 | 5A）。<b>行宽 864 点 = 108 字节</b>（官方 App 能力 JSON 里的 TPHotSpotNum=864 / PaperWidth 79）。Chrome / Edge，需 localhost 或 https。<br>
+    <b>浏览器限制：</b>Web Bluetooth 单次写特征最多 <b>512 字节</b>，官方 App 的 1862 字节帧浏览器发不了 —— 所以默认把每帧压到 ≤512 字节（自动 ≈4 行/包），一次写完。</p>
   </header>
 
   <div class="card">
@@ -109,9 +110,12 @@
     <div class="row">
       <label class="ck">每包行数
         <select id="rowsper">
-          <option value="17" selected>17 行（★官方 App 实测：1836B/包）</option>
-          <option value="34">34 行（3672B/包 · 更快）</option>
-          <option value="1">1 行（108B/包 · 极慢，仅排障）</option>
+          <option value="auto" selected>自动（帧长 ≤512B · 108 字节行宽 → 4 行/包）</option>
+          <option value="1">1 行（134B/包 · 最稳，排障用）</option>
+          <option value="2">2 行（242B/包）</option>
+          <option value="4">4 行（458B/包 · 同「自动」）</option>
+          <option value="8">8 行（890B/包 · 需 BLE 切片）</option>
+          <option value="17">17 行（1862B/包 · ★官方 App 同款，需 BLE 切片）</option>
         </select>
       </label>
       <label class="ck">写入方式
@@ -125,7 +129,7 @@
       <label class="ck"><input id="waitack" type="checkbox" /> 逐包等通知（仅诊断用，默认关）</label>
     </div>
     <div class="row" style="margin-top:6px">
-      <button id="presetFast" class="btn" disabled>丝滑预设（17行/包·官方同款·10ms）</button>
+      <button id="presetFast" class="btn" disabled>丝滑预设（自动行数·10ms）</button>
       <button id="presetSafe" class="btn" disabled>排障预设（1行/包·有响应·25ms）</button>
       <span id="stat" class="ck" style="font-size:12px">统计：未打印</span>
     </div>
@@ -148,7 +152,11 @@
       <b>怎么判断对错：</b>① 顶部黑条必须左右都贴到纸边；② 中间的正圆必须闭合成整圆，
       不能被切、不能发虚；③ 用「行号尺」自检，纸上应出现 1…N 的完整序号，缺号就说明丢行。
       行宽取 <b>108 字节 = 864 点</b>（官方 App 能力 JSON：TPHotSpotNum=864 / PaperWidth 79 / OffsetStart 0）；
-      纵向 1 点 = 0.08472mm（与 paperang-cli 实测标定值一致）。
+      纵向 1 点 = 0.08472mm（与 paperang-cli 实测标定值一致）。<br>
+      <b>关于 512 字节：</b>官方 App 一包 17 行 = 1862 字节，手机原生 BLE 能发；
+      浏览器 Web Bluetooth 硬上限 512 字节（超了直接抛 "Value can't exceed 512 bytes"）。
+      「自动」= 挑一个让整帧 ≤512 字节的行数（108 字节行宽 → 4 行/包，帧长 458 字节），一次写完最稳。
+      手动选 8/17 行会触发 BLE 切片，取决于打印机能不能在应用层重组 A5 帧。
     </div>
   </div>
 
@@ -177,6 +185,11 @@ const A5_SEED   = 0x35769521;
 const A5_MAX    = 237;          // 老协议单帧上限（含头尾）。A5 光栅包不受此限 —— 官方 App 实测一包 1862B
 const A5_RASTER_OVERHEAD = 26;  // 打印数据帧的固定开销
 const A5_MM_PER_ROW = 0.08472;  // 走纸换算：每行约 0.08472 mm
+/* ★ Chrome Web Bluetooth 单次写特征的硬上限 = 512 字节。
+   官方 App 的帧是 1862 字节，手机原生 BLE 能发，浏览器发不了：
+   writeValueWithoutResponse 会直接抛 "Value can't exceed 512 bytes"。
+   所以默认把每帧压到 ≤512 字节（一次写完），需要更大帧时再按 512 切片。 */
+const BLE_WRITE_MAX = 512;
 
 /* --- 老协议（02 | cmd | idx | len | data | crc32 | 03）---
    来源：hansel163/paperang_printer 的 prt_packet.py，与本次从官方 libprw.dll
@@ -295,9 +308,17 @@ function buildPrintData(data, chunkNumber, widthBytes){
      帧长超过 BLE 单包 MTU 时由 Chrome 的 writeValueWithoutResponse 自动分片，
      打印机侧按 L2CAP 重组 —— 实测官方 App 就是这么发的。
      小包（1 行/包）会让打印机反复启停 → 又卡又吵。 */
+/* 每包行数 → 每包光栅字节数。
+   「自动」= 挑一个让整帧 ≤ 512 字节的行数，Chrome 一次 write 就能发完。
+   108 字节行宽 → 486/108 = 4 行（帧长 458 字节）。 */
+function autoRows(widthBytes){
+  const room = BLE_WRITE_MAX - A5_RASTER_OVERHEAD;   // 486
+  return Math.max(1, Math.floor(room / widthBytes));
+}
 function chunkSize(widthBytes, rows){
-  rows=rows||17;
-  return rows*widthBytes;
+  let r = (rows==null||rows===''||rows==='auto') ? autoRows(widthBytes) : (+rows||0);
+  if(!r) r = autoRows(widthBytes);
+  return r*widthBytes;
 }
 
 /* ==========================================================================
@@ -396,6 +417,20 @@ async function writeRaw(bytes){
   // 不会像等通知那样白等 400ms。失败再退回无响应。
   try{ await writeChar.writeValue(bytes); return 'w'; }
   catch(e){ await writeChar.writeValueWithoutResponse(bytes); return 'wr'; }
+}
+/* 写一个字节块到 ff02（超过 512 字节时自动切片）。
+   ★ Chrome Web Bluetooth 单次写 ≤ 512 字节，超了直接抛
+     "Value can't exceed 512 bytes"。官方 App 的帧是 1862 字节，
+     手机原生 BLE 能发，浏览器必须切片。 */
+async function writeChunked(bytes){
+  if(bytes.length<=BLE_WRITE_MAX) return await writeRaw(bytes);
+  let n=0;
+  for(let i=0;i<bytes.length;i+=BLE_WRITE_MAX){
+    await writeRaw(bytes.subarray(i, Math.min(i+BLE_WRITE_MAX, bytes.length)));
+    n++;
+    if(i+BLE_WRITE_MAX<bytes.length) await sleep(3);
+  }
+  return n;
 }
 /* 发一帧 A5，等回包 */
 async function queryA5(domain, cmd, args, kind){
@@ -550,14 +585,17 @@ function rowsFromCanvas(cv, w){
   return packRows(toMono(rgbaToGray(rgba,w,h),w,h,128),w,h);
 }
 
-async function printBitmap(rows, widthBytes, label){
+async function printBitmap(rows, widthBytes, label, retryRows){
   const bpr=rows.length?rows[0].length:widthBytes;
   const total=rows.reduce((s,r)=>s+r.length,0);
   const img=new Uint8Array(total); let p=0; for(const r of rows){ img.set(r,p); p+=r.length; }
-  const rowsW=+$('rowsper').value||1;
+  const rowsSel=retryRows!=null ? String(retryRows) : (($('rowsper')||{}).value||'auto');
+  const rowsW=(rowsSel==='auto') ? autoRows(widthBytes) : (+rowsSel||autoRows(widthBytes));
   const CH=chunkSize(widthBytes, rowsW);
   const frameLen=CH+A5_RASTER_OVERHEAD;
-  log('打印：'+label+'  '+bpr+' 字节/行 × '+rows.length+' 行 = '+total+' 字节，每包 '+CH+' 字节（'+(CH/bpr)+' 行，帧长 '+frameLen+'）共 '+Math.ceil(total/CH)+' 包');
+  const bleWrites=Math.ceil(frameLen/BLE_WRITE_MAX);
+  log('打印：'+label+'  '+bpr+' 字节/行 × '+rows.length+' 行 = '+total+' 字节，每包 '+CH+' 字节（'+rowsW+' 行，帧长 '+frameLen+'，BLE 写 '+bleWrites+' 次）共 '+Math.ceil(total/CH)+' 包');
+  if(frameLen>BLE_WRITE_MAX) log('  ⚠ 帧长 '+frameLen+' > 浏览器单次写上限 '+BLE_WRITE_MAX+' 字节，已按 '+BLE_WRITE_MAX+' 字节切片发送');
 
   const density=Math.max(0,Math.min(100,+$('density').value||95));
 
@@ -593,7 +631,16 @@ async function printBitmap(rows, widthBytes, label){
   let n=1;
   for(let i=0;i<img.length;i+=CH){
     const chunk=img.subarray(i, Math.min(i+CH,img.length));
-    await pushRaster(buildPrintData(chunk,n,widthBytes));
+    try{
+      await pushRaster(buildPrintData(chunk,n,widthBytes));
+    }catch(e){
+      // 写失败多半是打印机协商的 ATT MTU 比这一帧小 —— 降到 1 行/包重试一次
+      if(rowsW>1){
+        log('⚠ 写入失败（'+e.message+'）→ 自动降到 1 行/包 重试');
+        return await printBitmap(rows, widthBytes, label+'·1行', 1);
+      }
+      throw e;
+    }
     n++;
     if(n%10===0){ log('  已发 '+(n-1)+'/'+Math.ceil(total/CH)+' 包…（通知 '+gotReplies+'）'); updateStat(); }
   }
@@ -610,7 +657,7 @@ async function printBitmap(rows, widthBytes, label){
      再加一点点包间延时让热敏头跟得上。 */
 async function pushRaster(payload){
   const bytes=packA5(payload);
-  await gatt(()=>writeRaw(bytes));
+  await gatt(()=>writeChunked(bytes));
   sentPackets++;
   // 「逐包等通知」只作为诊断开关，默认关闭；超时压到 80ms，绝不阻塞流。
   if($('waitack').checked){
@@ -801,10 +848,10 @@ $('half').onclick=printHalfSplit;
 $('presetFast').onclick=()=>setPreset(true);
 $('presetSafe').onclick=()=>setPreset(false);
 function setPreset(fast){
-  if(fast){ $('rowsper').value='17'; $('gap').value='10'; $('waitack').checked=false; $('wmode').value='without'; }
-  else    { $('rowsper').value='1';  $('gap').value='25'; $('waitack').checked=true;  $('wmode').value='with'; }
+  if(fast){ $('rowsper').value='auto'; $('gap').value='10'; $('waitack').checked=false; $('wmode').value='without'; }
+  else    { $('rowsper').value='1';    $('gap').value='25'; $('waitack').checked=true;  $('wmode').value='with'; }
   log('已切换预设：'+(fast
-    ? '丝滑 —— 17 行/包（官方 App 同款 1836B）、无响应写、10ms 延时'
+    ? '丝滑 —— 自动行数（帧长 ≤512B，一次写完）、无响应写、10ms 延时'
     : '排障 —— 1 行/包、有响应写、25ms 延时、记录通知回应'));
 }
 $('qcap').onclick=()=>queryA5(0x01,0x01).then(r=>log('能力：'+(r?hex(r.args):'无回应')));
