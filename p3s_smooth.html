@@ -1,0 +1,730 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>错题打印机 P3S · 丝滑回归版</title>
+<style>
+  :root{
+    --bg:#f4f6f9; --card:#fff; --ink:#1b2030; --muted:#6b7280; --line:#e4e7ec;
+    --primary:#2563eb; --ok:#16a34a; --warn:#d97706; --danger:#dc2626;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.55}
+  .app{max-width:760px;margin:0 auto;padding:18px 14px 60px;display:flex;flex-direction:column;gap:12px}
+  h1{font-size:19px;margin:0}
+  .sub{color:var(--muted);font-size:13px;margin:2px 0 0}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:13px}
+  .row{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+  .btn{appearance:none;border:1px solid var(--line);background:#fff;color:var(--ink);
+       padding:9px 14px;border-radius:9px;font-size:14px;cursor:pointer;font-family:inherit}
+  .btn--primary{background:var(--primary);border-color:var(--primary);color:#fff}
+  .btn--big{padding:12px 18px;font-size:15px;font-weight:600}
+  .btn:disabled{opacity:.45;cursor:not-allowed}
+  .badge{padding:4px 11px;border-radius:999px;font-size:13px;border:1px solid var(--line)}
+  .badge--ok{color:var(--ok);border-color:var(--ok)}
+  .badge--idle{color:var(--muted)}
+  .badge--busy{color:var(--primary);border-color:var(--primary)}
+  .badge--bad{color:var(--danger);border-color:var(--danger)}
+  select,input[type=number]{padding:7px 9px;border:1px solid var(--line);border-radius:8px;font-family:inherit;font-size:14px}
+  input[type=number]{width:76px}
+  label.ck{display:inline-flex;align-items:center;gap:5px;font-size:13px;color:var(--muted)}
+  .preview-wrap{display:flex;justify-content:center;background:#fafafa;border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:10px}
+  canvas{max-width:100%;height:auto;image-rendering:pixelated;
+         background:repeating-conic-gradient(#e9e9e9 0% 25%,#fff 0% 50%) 50%/16px 16px}
+  .log{margin:0;max-height:340px;overflow:auto;background:#0f172a;color:#cbd5e1;border-radius:8px;padding:12px;
+       font-size:12px;white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,Menlo,Consolas,monospace}
+  .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:#111827;color:#fff;
+         padding:11px 17px;border-radius:10px;font-size:14px;z-index:50;max-width:88vw}
+  .note{background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:9px;padding:10px 12px;font-size:13px}
+  .note b{color:#78350f}
+  .note--ok{background:#f0fdf4;border-color:#bbf7d0;color:#166534}
+  .note--ok b{color:#14532d}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+  .cell{border:1px solid var(--line);border-radius:9px;padding:8px 10px;font-size:12px;background:#fafbfc}
+  .cell b{display:block;font-size:13px;color:var(--ink)}
+  .cell span{color:var(--muted)}
+  .cell--ok{border-color:var(--ok);background:#f0fdf4}
+  .cell--bad{border-color:var(--danger);background:#fef2f2}
+  h2{font-size:14px;margin:0 0 8px;color:var(--muted);font-weight:600}
+  .hr{height:1px;background:var(--line);margin:11px 0}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>错题打印机 P3S · A5 协议测试台</h1>
+    <p class="sub">P3S 走 A5 协议族（A5 01 | len | payload | CRC32 | 5A）。<b>行宽 864 点 = 108 字节</b>（官方 App 能力 JSON 实测：TPHotSpotNum=864 / PaperWidth 79）。Chrome / Edge，需 localhost 或 https。<br>
+    <b>本版是 2026-12-13 10:38 那次「丝滑出纸」的回归版</b>：1 行/包、帧长 144 字节、无响应写、12ms 延时、不等通知。协议字段按官方抓包修正（kind 恒 1、浓度 1 字节、补 05 2F/05 20、走纸并入同一次）。</p>
+  </header>
+
+  <div class="card">
+    <div class="row">
+      <button id="connect" class="btn btn--primary">连接打印机</button>
+      <span id="status" class="badge badge--idle">未连接</span>
+      <button id="probe" class="btn btn--big btn--primary" disabled>探测协议 + 读设备信息</button>
+      <label class="ck">协议
+        <select id="proto">
+          <option value="auto" selected>自动（先试 A5，再试老协议）</option>
+          <option value="a5">A5（A5 01 … 5A）</option>
+          <option value="legacy">老协议（02 … 03）</option>
+        </select>
+      </label>
+    </div>
+    <div class="note" style="margin-top:11px">
+      <b>开始前先把手机蓝牙关掉，或强制退出官方 App。</b>
+      打印机同一时间只接受一个 BLE 客户端——官方 App 拿着连接时，浏览器写进去的字节它一律不理。
+      这一步不做，后面一定失败。
+    </div>
+    <div class="row" style="margin-top:9px">
+      <button id="qcap"  class="btn" disabled>读能力</button>
+      <button id="qver"  class="btn" disabled>读版本</button>
+      <button id="qsn"   class="btn" disabled>读 SN</button>
+      <button id="qbat"  class="btn" disabled>读电量</button>
+    </div>
+    <div id="capbox" class="note note--ok" style="margin-top:10px;display:none"></div>
+  </div>
+
+  <div class="card">
+    <h2>打印</h2>
+    <div class="row">
+      <label class="ck">行宽
+        <select id="width">
+          <option value="108" selected>108 字节/行（864 点 · ★官方 App 能力 JSON 实测）</option>
+          <option value="118">118 字节/行（944 点 · 80mm@300dpi 推算，偏宽）</option>
+          <option value="112">112 字节/行（896 点）</option>
+          <option value="104">104 字节/行（832 点）</option>
+          <option value="96">96 字节/行（768 点）</option>
+          <option value="80">80 字节/行（640 点 · 64mm）</option>
+          <option value="72">72 字节/行（576 点 · P2 的 72mm）</option>
+          <option value="64">64 字节/行（512 点）</option>
+          <option value="58">58 字节/行（464 点 · 58mm 满幅）</option>
+          <option value="48">48 字节/行（384 点 · 58mm 纸打印区）</option>
+        </select>
+      </label>
+      <label class="ck">浓度<input id="density" type="number" value="95" min="0" max="100" /></label>
+      <label class="ck">末尾走纸<input id="feedmm" type="number" value="10" min="0" max="60" /> mm</label>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <label class="ck">每包行数
+        <select id="rowsper">
+          <option value="1" selected>1 行（★丝滑基准：帧长 144 字节，打印机接得住）</option>
+          <option value="2">2 行（帧长 250 字节）</option>
+          <option value="4">4 行（帧长 458 字节 · 上次就是这档卡了）</option>
+        </select>
+      </label>
+      <label class="ck">包间延时<input id="gap" type="number" value="12" min="0" max="200" /> ms</label>
+      <span id="rate" class="ck" style="font-size:12px">喂数速率：—</span>
+    </div>
+    <div class="hr"></div>
+    <div class="row">
+      <label class="btn">选择图片<input id="file" type="file" accept="image/*" hidden /></label>
+      <button id="test" class="btn">画测试图</button>
+      <button id="calib" class="btn">画校准图</button>
+      <button id="print" class="btn btn--primary" disabled>打印这张图</button>
+      <button id="feed" class="btn" disabled>只走纸</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="wcmp" class="btn" disabled>宽度对比（一次试 3 档）</button>
+      <button id="half" class="btn" disabled>分半测宽（拿尺量）</button>
+      <span id="wcmpTip" class="ck" style="font-size:12px">宽度对比：同页竖排 118/112/96 三段黑条，右缘齐平那档即真实行宽。<br>分半测宽：左半黑右半白，黑块右缘贴纸右缘=打印头宽度；黑块宽(mm)×11.81=点数，÷8=字节</span>
+    </div>
+    <div class="preview-wrap"><canvas id="preview" width="576" height="576"></canvas></div>
+    <div class="note" style="margin-top:10px">
+      <b>怎么判断对错：</b>顶部黑条必须铺满纸宽（左右不出现白边），中间的正圆不能被压扁或截断。
+      行宽取 <b>108 字节 = 864 点</b>（官方 App 能力 JSON：TPHotSpotNum=864 / PaperWidth 79 / OffsetStart 0）；
+      纵向 1 点 = 0.08472mm（与 paperang-cli 实测标定值一致）。
+      <br><b>手感对比：</b>「每包行数 1」= 10:38 那次丝滑版的参数；调到 4 行（帧长 458 字节）会重新变卡。
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="margin-bottom:8px">
+      <button id="copy" class="btn">复制日志</button>
+      <button id="clear" class="btn">清空</button>
+    </div>
+    <pre id="log" class="log"></pre>
+  </div>
+</div>
+<div id="toast" class="toast" hidden></div>
+
+<script>
+/* ==========================================================================
+   A5 协议 —— 权威来源：Paperang 官方 PC 客户端内嵌的 libprw.dll（Go 库
+   github.com/naxiemolv/paperangPrinter/dp）配套的公开实现 paperang-cli
+   （wyrtensi/paperang-cli, src/paperang_cli/protocol/p2_ble_ff00.py）。
+
+   帧结构：
+     A5 01 | payload_len(u16 LE) | payload | crc32(payload, 0x35769521)(u32 LE) | 5A
+   payload 结构：
+     domain(u8) | command(u8) | kind(u8) | args_len(u16 LE) | args
+   ========================================================================== */
+const A5_SEED   = 0x35769521;
+const A5_MAX    = 237;          // 单帧上限（含头尾）
+const A5_RASTER_OVERHEAD = 26;  // 打印数据帧的固定开销
+const A5_MM_PER_ROW = 0.08472;  // 走纸换算：每行约 0.08472 mm
+
+/* --- 老协议（02 | cmd | idx | len | data | crc32 | 03）---
+   来源：hansel163/paperang_printer 的 prt_packet.py，与本次从官方 libprw.dll
+   逆向出的 CRC 语义一致（zlib.crc32(payload, 0x35769521)）。留着做对照。 */
+const LEG = {
+  PRINT_DATA:0, PRINT_DATA_COMPRESS:1,
+  GET_VERSION:4, SENT_VERSION:5, GET_MODEL:6, SENT_MODEL:7,
+  GET_SN:10, GET_STATUS:12, SENT_STATUS:13,
+  GET_BAT_STATUS:16, SENT_BAT_STATUS:17,
+  SET_CRC_KEY:24, SET_HEAT_DENSITY:25, FEED_LINE:26, PRINT_TEST_PAGE:27,
+  GET_HEAT_DENSITY:28, FEED_TO_HEAD_LINE:33,
+  GET_BOARD_VERSION:35, GET_HW_INFO:37, GET_PAPER_TYPE:42, SET_PAPER_TYPE:44
+};
+function legacyFrame(cmd, data, idx){
+  const out=new Uint8Array(10+data.length);
+  out[0]=0x02; out[1]=cmd&0xFF; out[2]=idx&0xFF;
+  out[3]=data.length&0xFF; out[4]=(data.length>>8)&0xFF;
+  out.set(data,5);
+  const crc=crcA5(data), p=5+data.length;
+  out[p]=crc&0xFF; out[p+1]=(crc>>>8)&0xFF; out[p+2]=(crc>>>16)&0xFF; out[p+3]=(crc>>>24)&0xFF;
+  out[out.length-1]=0x03;
+  return out;
+}
+
+/* --- CRC32（zlib 语义，等价于 zlib.crc32(data, seed)）--- */
+function makeCrc(seed){
+  const T = new Uint32Array(256);
+  for(let i=0;i<256;i++){ let c=i; for(let b=0;b<8;b++) c=(c&1)?((c>>>1)^0xEDB88320)>>>0:(c>>>1)>>>0; T[i]=c>>>0; }
+  return function(data){
+    let c=(seed^0xFFFFFFFF)>>>0;
+    for(let i=0;i<data.length;i++){ c=(c^data[i])>>>0; c=(T[c&0xFF]^(c>>>8))>>>0; }
+    return (c^0xFFFFFFFF)>>>0;
+  };
+}
+const crcA5 = makeCrc(A5_SEED);
+
+function packA5(payload){
+  const out = new Uint8Array(4 + payload.length + 4 + 1);
+  out[0]=0xA5; out[1]=0x01;
+  out[2]=payload.length & 0xFF; out[3]=(payload.length>>8)&0xFF;
+  out.set(payload,4);
+  const crc=crcA5(payload), p=4+payload.length;
+  out[p]=crc&0xFF; out[p+1]=(crc>>>8)&0xFF; out[p+2]=(crc>>>16)&0xFF; out[p+3]=(crc>>>24)&0xFF;
+  out[out.length-1]=0x5A;
+  return out;
+}
+function buildA5(domain, cmd, args, kind){
+  kind = (kind==null)?1:kind;
+  args = args||new Uint8Array(0);
+  const p=new Uint8Array(5+args.length);
+  p[0]=domain&0xFF; p[1]=cmd&0xFF; p[2]=kind&0xFF;
+  p[3]=args.length&0xFF; p[4]=(args.length>>8)&0xFF;
+  p.set(args,5);
+  return p;
+}
+function parseA5(packet){
+  if(packet.length<9) return null;
+  if(packet[0]!==0xA5||packet[1]!==0x01) return null;
+  if(packet[packet.length-1]!==0x5A) return null;
+  const len=(packet[2]|(packet[3]<<8))>>>0;
+  if(packet.length!==2+2+len+4+1) return null;
+  const payload=packet.slice(4,4+len);
+  const p=4+len;
+  const crc=(packet[p]|(packet[p+1]<<8)|(packet[p+2]<<16)|(packet[p+3]<<24))>>>0;
+  if(crc!==crcA5(payload)) return null;
+  return {payload:payload, crc:crc};
+}
+function parseA5Payload(payload){
+  if(payload.length<5) return null;
+  const al=(payload[3]|(payload[4]<<8))>>>0;
+  if(payload.length!==5+al) return null;
+  return {domain:payload[0], command:payload[1], kind:payload[2], args:payload.slice(5)};
+}
+/* TLV：tag(u8) | len(u16 LE) | value */
+function parseTlv(args){
+  const out={}; let o=0;
+  while(o+3<=args.length){
+    const tag=args[o], len=(args[o+1]|(args[o+2]<<8))>>>0, vs=o+3, ve=vs+len;
+    if(ve>args.length) break;
+    out[tag]=args.slice(vs,ve); o=ve;
+  }
+  return out;
+}
+const utf8 = new TextDecoder('utf-8');
+function firstText(args){
+  const t=parseTlv(args);
+  for(const k in t){
+    const s=utf8.decode(t[k]).replace(/\0/g,'').trim();
+    if(s) return s;
+  }
+  return null;
+}
+/* 打印数据 payload（RawBT 风格） */
+function buildPrintData(data, chunkNumber, widthBytes, final){
+  const args=new Uint8Array(12+data.length);
+  const dv=new DataView(args.buffer);
+  dv.setUint16(0, chunkNumber&0xFFFF, true);
+  dv.setUint16(2, (data.length+8)&0xFFFF, true);
+  args[4]=0x01; args[5]=widthBytes&0xFF; args[6]=0; args[7]=0; args[8]=0; args[9]=0;
+  dv.setUint16(10, data.length&0xFFFF, true);
+  args.set(data,12);
+  return buildA5(0x05, 0x1B, args, final?0x03:0x01);
+}
+function chunkSize(widthBytes, rows){
+  // rows 未指定时保留「丝滑基准」：老协议的 237 字节帧上限把每包压到 1 行，
+  // 帧长只有 144 字节 —— 打印机的 BLE 缓冲区接得住，不会静默丢字节。
+  if(rows && rows>1) return rows*widthBytes;
+  const maxData=A5_MAX-A5_RASTER_OVERHEAD;
+  return Math.max(1, Math.floor(maxData/widthBytes))*widthBytes;
+}
+
+/* ==========================================================================
+   Web Bluetooth
+   ========================================================================== */
+const SERVICE='0000ff00-0000-1000-8000-00805f9b34fb';
+let device=null, server=null, writeChar=null;
+let notifyChars=[], notes=[], proto='a5', busy=false;
+
+const $=id=>document.getElementById(id);
+const logEl=$('log');
+function log(m){ const ts=new Date().toLocaleTimeString(); logEl.textContent='['+ts+'] '+m+'\n'+logEl.textContent; }
+function toast(m){ const t=$('toast'); t.textContent=m; t.hidden=false; clearTimeout(t._h); t._h=setTimeout(()=>t.hidden=true,3800); }
+function setStatus(t,k){ const s=$('status'); s.textContent=t; s.className='badge badge--'+k; }
+function hex(a){ return Array.from(a).map(b=>b.toString(16).padStart(2,'0')).join(' '); }
+function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
+
+let gattChain=Promise.resolve();
+function gatt(fn){ const run=gattChain.then(fn,fn); gattChain=run.catch(()=>{}); return run; }
+
+async function connect(){
+  if(!('bluetooth' in navigator)){ toast('浏览器不支持 Web Bluetooth，请用 Chrome/Edge'); return; }
+  try{
+    setStatus('选择设备中…','busy');
+    log('请在列表里选你的打印机（名字是 Paperang_P3S）。');
+    device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[SERVICE]});
+    log('已选设备：'+(device.name||'(无名)'));
+    setStatus('连接中…','busy');
+    server=await device.gatt.connect();
+    device.addEventListener('gattserverdisconnected',()=>{ log('⚠️ 设备断开'); setStatus('已断开','bad'); });
+    await discover();
+    await subscribeAll();
+    setStatus('已连接'+(device.name?'：'+device.name:''),'ok');
+    ['probe','print','feed','qcap','qver','qsn','qbat','wcmp','half'].forEach(id=>$(id).disabled=false);
+    log('就绪。先点「探测 A5 + 读设备信息」确认这台机器认不认 A5。');
+  }catch(e){ log('连接失败：'+e.message); toast('连接失败：'+e.message); setStatus('未连接','idle'); }
+}
+
+async function discover(){
+  const services=await server.getPrimaryServices();
+  const writable=[], notifiers=[];
+  for(const s of services){
+    let chars=[]; try{ chars=await s.getCharacteristics(); }catch(e){ continue; }
+    for(const c of chars){
+      const short=c.uuid.slice(4,8);
+      log('  服务 '+s.uuid.slice(4,8)+' 特征 '+short+
+          ' [写:'+(c.properties.write?'Y':'n')+' 无响应写:'+(c.properties.writeWithoutResponse?'Y':'n')+
+          ' 通知:'+(c.properties.notify||c.properties.indicate?'Y':'n')+']');
+      if(c.properties.write||c.properties.writeWithoutResponse) writable.push({svc:s.uuid,ch:c,short});
+      if(c.properties.notify||c.properties.indicate) notifiers.push({svc:s.uuid,ch:c,short});
+    }
+  }
+  if(!writable.length){ log('❌ 没找到可写特征'); throw new Error('无可写特征'); }
+  const order=['ff02','ff01','ff03'];
+  const rank=u=>{const i=order.indexOf(u); return i<0?99:i;};
+  writable.sort((a,b)=>rank(a.short)-rank(b.short));
+  writeChar=writable[0].ch;
+  log('写特征：'+writable[0].short+'（服务 '+writable[0].svc.slice(4,8)+'）');
+  notifyChars=notifiers.filter(n=>n.svc===writable[0].svc||n.svc===SERVICE);
+  if(!notifyChars.length) notifyChars=notifiers;
+  log('通知特征：'+(notifyChars.map(n=>n.short).join(',')||'无'));
+}
+async function subscribeAll(){
+  if(!notifyChars.length){ log('⚠️ 没有通知特征，读不到回包'); return; }
+  for(const n of notifyChars){
+    try{
+      await n.ch.startNotifications();
+      n.ch.addEventListener('characteristicvaluechanged', ev=>{
+        const dv=ev.target.value, arr=new Uint8Array(dv.byteLength);
+        for(let i=0;i<dv.byteLength;i++) arr[i]=dv.getUint8(i);
+        notes.push(arr);
+        const f=parseA5(arr);
+        if(f){
+          const p=parseA5Payload(f.payload);
+          let d='—';
+          if(p){ d='domain=0x'+p.domain.toString(16)+' cmd=0x'+p.command.toString(16)+
+                    ' kind='+p.kind+' args='+hex(p.args); }
+          log('← ['+n.short+'] A5帧 ✓ crc='+f.crc.toString(16).padStart(8,'0')+' | '+d);
+        }else{
+          let s=''; for(const b of arr) s+=(b>=32&&b<127)?String.fromCharCode(b):'·';
+          log('← ['+n.short+'] 非A5 ('+arr.length+'B): '+hex(arr.slice(0,40))+'  "'+s.slice(0,40)+'"');
+        }
+      });
+      log('已订阅：'+n.short);
+    }catch(e){ log('订阅 '+n.short+' 失败：'+e.message); }
+  }
+}
+
+async function writeRaw(bytes){
+  try{ await writeChar.writeValueWithoutResponse(bytes); return 'wr'; }
+  catch(e){ await writeChar.writeValue(bytes); return 'w'; }
+}
+/* 发一帧 A5，等回包 */
+async function queryA5(domain, cmd, args, kind){
+  const payload=buildA5(domain,cmd,args,kind);
+  const bytes=packA5(payload);
+  notes=[];
+  await gatt(()=>writeRaw(bytes));
+  await sleep(120);
+  const deadline=Date.now()+900;
+  while(Date.now()<deadline){
+    for(const raw of notes){
+      const f=parseA5(raw); if(!f) continue;
+      const p=parseA5Payload(f.payload); if(!p) continue;
+      if(p.domain===domain && p.command===cmd) return p;
+    }
+    await sleep(60);
+  }
+  return null;
+}
+/* 只发不等（光栅数据流用） */
+async function pushA5(payload, pause){
+  const bytes=packA5(payload);
+  await gatt(()=>writeRaw(bytes));
+  if(pause>0) await sleep(pause);
+}
+
+/* ==========================================================================
+   探测 + 设备信息
+   ========================================================================== */
+async function tryA5(){
+  log('--- 探测 A5 协议（domain 0x05 / cmd 0x19）---');
+  const r=await queryA5(0x05,0x19);
+  if(!r){ log('❌ A5 无回应'); return false; }
+  proto='a5';
+  log('★ 机器认 A5！回包 domain=0x'+r.domain.toString(16)+' cmd=0x'+r.command.toString(16)+' kind='+r.kind);
+  const t=parseTlv(r.args);
+  log('   ACK TLV[0x01] = '+(t[0x01]?('len='+t[0x01].length+' '+hex(t[0x01])):'（空 = 成功 ACK）'));
+  return true;
+}
+async function legacyQuery(cmd){
+  notes=[];
+  await gatt(()=>writeRaw(legacyFrame(cmd, new Uint8Array([1]), 0)));
+  await sleep(600);
+  for(const raw of notes){ if(raw.length>3 && raw[0]===0x02) return raw; }
+  return null;
+}
+function legacyText(raw){
+  const len=(raw[3]|(raw[4]<<8))>>>0;
+  const d=raw.slice(5,5+len);
+  let s=''; for(const b of d) s+=(b>=32&&b<127)?String.fromCharCode(b):'·';
+  return '"'+s+'" ['+hex(d)+']';
+}
+async function tryLegacy(){
+  log('--- 探测老协议（GET_MODEL cmd 6）---');
+  const r=await legacyQuery(LEG.GET_MODEL);
+  if(!r){ log('❌ 老协议无回应'); return false; }
+  proto='legacy';
+  log('★ 机器认老协议！回包 '+legacyText(r));
+  return true;
+}
+async function queryInfoLegacy(){
+  const v=await legacyQuery(LEG.GET_VERSION);  if(v) log('版本：'+legacyText(v));
+  const m=await legacyQuery(LEG.GET_MODEL);   if(m) log('型号：'+legacyText(m));
+  const s=await legacyQuery(LEG.GET_SN);       if(s) log('SN：'+legacyText(s));
+  const b=await legacyQuery(LEG.GET_BAT_STATUS);if(b) log('电量：'+legacyText(b));
+}
+async function probe(){
+  if(!writeChar){ toast('请先连接'); return; }
+  if(busy) return; busy=true; setStatus('探测中…','busy');
+  try{
+    const want=$('proto').value;
+    let ok=false;
+    if(want==='a5') ok=await tryA5();
+    else if(want==='legacy') ok=await tryLegacy();
+    else{
+      ok=await tryA5();
+      if(!ok){ log('A5 没人应，改试老协议…'); ok=await tryLegacy(); }
+    }
+    if(!ok){
+      log('');
+      log('两种协议都零回应。按顺序查：');
+      log('   1) 手机蓝牙关了吗？官方 App 还连着打印机吗？（同一时间只能连一个）');
+      log('   2) 打印机开机、连的是这台电脑吗？');
+      log('   3) 换 Edge 再试一次（Chrome 有时拿不到 ff00）。');
+      toast('两种协议都零回应，先把手机蓝牙关掉');
+      return;
+    }
+    log('当前协议：'+(proto==='a5'?'A5':'老协议 02…03'));
+    if(proto==='a5') await queryInfo(); else await queryInfoLegacy();
+  }catch(e){ log('探测异常：'+e.message); }
+  finally{ busy=false; setStatus(writeChar?'已连接':'未连接', writeChar?'ok':'idle'); }
+}
+async function queryInfo(){
+  const cap=await queryA5(0x01,0x01);
+  if(cap){
+    const t=firstText(cap.args);
+    log('能力 JSON：'+(t||'(无文本)'));
+    if(t){
+      try{
+        const j=JSON.parse(t);
+        const pretty=JSON.stringify(j,null,2);
+        log(pretty);
+        const box=$('capbox'); box.style.display='block';
+        box.innerHTML='<b>设备能力</b><pre style="white-space:pre-wrap;font-size:12px;margin:6px 0 0">'+pretty.replace(/</g,'&lt;')+'</pre>';
+        const dev=j.DevName||'';
+        if(dev) log('设备型号（DevName）= '+dev);
+        for(const k of Object.keys(j)){
+          if(/width|dpi|dot|resol|print/i.test(k)) log('  宽度相关字段 '+k+' = '+JSON.stringify(j[k]));
+        }
+      }catch(err){
+        const box=$('capbox'); box.style.display='block';
+        box.innerHTML='<b>设备能力（原文）</b><pre style="white-space:pre-wrap;font-size:12px;margin:6px 0 0">'+t.replace(/</g,'&lt;')+'</pre>';
+      }
+    }
+  }
+  const ver=await queryA5(0x01,0x15);
+  if(ver) log('版本：'+(firstText(ver.args)||hex(ver.args)));
+  const sn=await queryA5(0x01,0x02);
+  if(sn) log('SN：'+(firstText(sn.args)||hex(sn.args)));
+  const bat=await queryA5(0x01,0x0B);
+  if(bat){
+    const v=parseTlv(bat.args)[0x01];
+    if(v&&v.length>=2) log('电量：'+(v[0]|(v[1]<<8))+'（÷10 = '+(((v[0]|(v[1]<<8))/10).toFixed(0))+'%）');
+    else log('电量：'+hex(bat.args));
+  }
+}
+
+/* ==========================================================================
+   打印
+   ========================================================================== */
+const preview=$('preview');
+function rgbaToGray(rgba,w,h){ const g=new Float32Array(w*h); for(let i=0,p=0;i<g.length;i++,p+=4){ const a=rgba[p+3]/255; const lum=0.299*rgba[p]+0.587*rgba[p+1]+0.114*rgba[p+2]; g[i]=lum*a+255*(1-a);} return g; }
+function toMono(gray,w,h,threshold){
+  const g=Float32Array.from(gray), mono=new Uint8Array(w*h);
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++){
+    const i=y*w+x, old=g[i], nw=old<threshold?0:255;
+    mono[i]=nw===0?1:0; const err=old-nw;
+    if(x+1<w) g[i+1]+=err*7/16;
+    if(y+1<h){ if(x>0) g[i+w-1]+=err*3/16; g[i+w]+=err*5/16; if(x+1<w) g[i+w+1]+=err*1/16; }
+  }
+  return mono;
+}
+/* MSB-first：像素 x 落在字节的第 (7 - x%8) 位，黑=1（与官方 pw_script.js 一致） */
+function packRows(mono,w,h){ const bpr=Math.ceil(w/8), rows=[]; for(let y=0;y<h;y++){ const row=new Uint8Array(bpr), base=y*w; for(let x=0;x<w;x++) if(mono[base+x]) row[x>>3]|=1<<(7-(x&7)); rows.push(row);} return rows; }
+
+function rowsFromCanvas(cv, w){
+  const h=Math.max(1, Math.round(cv.height*w/cv.width));
+  const tmp=document.createElement('canvas'); tmp.width=w; tmp.height=h;
+  const ctx=tmp.getContext('2d');
+  ctx.fillStyle='#fff'; ctx.fillRect(0,0,w,h); ctx.drawImage(cv,0,0,w,h);
+  const rgba=ctx.getImageData(0,0,w,h).data;
+  return packRows(toMono(rgbaToGray(rgba,w,h),w,h,128),w,h);
+}
+
+async function printBitmap(rows, widthBytes, label){
+  const bpr=rows.length?rows[0].length:widthBytes;
+  const total=rows.reduce((s,r)=>s+r.length,0);
+  const img=new Uint8Array(total); let p=0; for(const r of rows){ img.set(r,p); p+=r.length; }
+  const rowsW=+$('rowsper').value||1;
+  const gap=Math.max(0,+$('gap').value||0);
+  const CH=chunkSize(widthBytes, rowsW);
+  const frameLen=CH+A5_RASTER_OVERHEAD;
+  const npk=Math.ceil(total/CH);
+  const kbs=((CH*1000)/(gap+2))|0;
+  log('打印：'+label+'  '+bpr+' 字节/行 × '+rows.length+' 行 = '+total+' 字节，每包 '+CH+' 字节（'+(CH/bpr)+' 行，帧长 '+frameLen+'）共 '+npk+' 包');
+  log('  喂数速率 ≈ '+kbs+' KB/s（每包延时 '+gap+'ms）'+(frameLen>512?'　⚠ 帧长超浏览器单次写上限 512':''));
+  const el=$('rate'); if(el) el.textContent='喂数速率：≈ '+kbs+' KB/s（'+npk+' 包）';
+
+  const density=Math.max(0,Math.min(100,+$('density').value||95));
+
+  if(proto==='legacy'){
+    const CHL=Math.max(bpr, Math.floor(480/bpr)*bpr);
+    await pushLegacy(LEG.SET_PAPER_TYPE, new Uint8Array([0]), 0, 140);
+    await pushLegacy(LEG.SET_HEAT_DENSITY, new Uint8Array([density]), 0, 140);
+    let idx=0;
+    for(let i=0;i<img.length;i+=CHL){
+      const chunk=img.subarray(i, Math.min(i+CHL,img.length));
+      await pushLegacy(LEG.PRINT_DATA, chunk, (idx++)&0xFF, 16);
+    }
+    await pushLegacy(LEG.FEED_LINE, new Uint8Array([300&0xFF,(300>>8)&0xFF]), 0, 120);
+    log('老协议：已发 '+idx+' 包图像 + 走纸指令。');
+    return;
+  }
+
+  // 前置命令（官方 App 真实顺序：05 2F → 05 11(density) → 05 20 → 05 0F → 05 19）
+  await pushA5(buildA5(0x05,0x2F,[],0x01), 120);
+  // 浓度：官方 App 实测参数是 1 字节
+  await pushA5(buildA5(0x05,0x11,new Uint8Array([density]),0x01), 120);
+  await pushA5(buildA5(0x05,0x20,new Uint8Array([0,0]),0x01), 120);
+  // 状态 / 开始光栅
+  await pushA5(new Uint8Array([0x05,0x0F,0x01,0x00,0x00]), 260);
+  await pushA5(new Uint8Array([0x05,0x19,0x01,0x00,0x00]), 260);
+
+  let n=1;
+  for(let i=0;i<img.length;i+=CH){
+    const chunk=img.subarray(i, Math.min(i+CH,img.length));
+    const final=(i+CH>=img.length);
+    // ★ kind 恒为 0x01 —— 官方 App 的 30 个打印帧（含末帧）全是 1，P2 的 0x03 不适用
+    await pushA5(buildPrintData(chunk,n,widthBytes,false), gap);
+    n++;
+    if(n%40===0) log('  已发 '+(n-1)+' 包…');
+  }
+  // 结束
+  await pushA5(new Uint8Array([0x05,0x22,0x01,0x02,0x00,0x00,0x00]), 700);
+  log('A5：打印数据发完（'+n+' 包），已发送结束指令。');
+}
+async function pushLegacy(cmd, data, idx, pause){
+  await gatt(()=>writeRaw(legacyFrame(cmd, data, idx)));
+  if(pause>0) await sleep(pause);
+}
+
+async function printImage(){
+  if(!writeChar){ toast('请先连接'); return; }
+  if(busy) return; busy=true; setStatus('打印中…','busy');
+  const widthBytes=+$('width').value;
+  try{
+    const rows=rowsFromCanvas(preview, widthBytes*8);
+    // 末尾走纸并入同一次光栅任务 —— 分两次打印会让打印机二次启动，电机噪音翻倍
+    const mm=+$('feedmm').value||0;
+    if(mm>0){
+      const r=Math.round(mm/A5_MM_PER_ROW);
+      log('走纸 '+mm+'mm ≈ '+r+' 行空白（并入同一次打印）');
+      for(let i=0;i<r;i++) rows.push(new Uint8Array(widthBytes));
+    }
+    await printBitmap(rows, widthBytes, '自定义');
+    toast('已发送，请等出纸');
+  }catch(e){ log('打印失败：'+e.message); toast('打印失败：'+e.message); }
+  finally{ busy=false; setStatus(writeChar?'已连接':'未连接', writeChar?'ok':'idle'); }
+}
+async function feedOnly(){
+  if(!writeChar){ toast('请先连接'); return; }
+  if(busy) return; busy=true;
+  const widthBytes=+$('width').value, mm=+$('feedmm').value||10;
+  try{
+    const r=Math.max(1,Math.round(mm/A5_MM_PER_ROW));
+    await printBitmap(Array.from({length:r},()=>new Uint8Array(widthBytes)), widthBytes, '走纸');
+    toast('走纸指令已发');
+  }catch(e){ log('走纸失败：'+e.message); }
+  finally{ busy=false; }
+}
+
+/* ==========================================================================
+   画图
+   ========================================================================== */
+function drawTest(){
+  const w=+$('width').value*8, h=w; preview.width=w; preview.height=h;
+  const ctx=preview.getContext('2d'); ctx.fillStyle='#fff'; ctx.fillRect(0,0,w,h);
+  ctx.fillStyle='#000'; ctx.textAlign='center';
+  ctx.font='bold '+Math.round(w/9)+'px sans-serif'; ctx.fillText('TEST 测试', w/2, h*0.28);
+  ctx.font=Math.round(w/16)+'px sans-serif'; ctx.fillText('1234567890', w/2, h*0.45);
+  ctx.font=Math.round(w/24)+'px sans-serif'; ctx.fillText(new Date().toLocaleString(), w/2, h*0.60);
+  ctx.strokeRect(w*0.10,h*0.68,w*0.80,h*0.16);
+  ctx.font=Math.round(w/26)+'px sans-serif'; ctx.fillText('错题打印机试打', w/2, h*0.78);
+  stampBadge(w);
+}
+function drawCalibration(){
+  const w=+$('width').value*8, h=Math.min(w,Math.round(w*0.62));
+  preview.width=w; preview.height=h;
+  const ctx=preview.getContext('2d');
+  ctx.fillStyle='#fff'; ctx.fillRect(0,0,w,h);
+  ctx.fillStyle='#000';
+  const bandH=Math.round(h*0.16);
+  ctx.fillRect(0,0,w,bandH);
+  const edge=Math.max(2,Math.round(w/150));
+  ctx.fillRect(0,0,edge,h); ctx.fillRect(w-edge,0,edge,h);
+  const r=Math.min(w,h)*0.30, cx=w/2, cy=h*0.62;
+  ctx.lineWidth=Math.max(3,Math.round(w/200)); ctx.strokeStyle='#000';
+  ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2); ctx.stroke();
+  ctx.fillRect(cx-2,cy-r,4,r*2); ctx.fillRect(cx-r,cy-2,r*2,4);
+  ctx.textAlign='left'; ctx.font='bold '+Math.round(w/30)+'px sans-serif';
+  ctx.fillText('宽='+w+'点', 10, bandH+Math.round(w/24));
+  stampBadge(w);
+}
+/* --- 打印：宽度对比 / 分半测宽 --- */
+async function printSpecial(drawFn, widthBytes, label){
+  if(!writeChar){ toast('请先连接'); return; }
+  if(busy) return; busy=true; setStatus('打印中…','busy');
+  try{
+    drawFn();
+    const rows=rowsFromCanvas(preview, widthBytes*8);
+    await printBitmap(rows, widthBytes, label);
+    toast('已发送，请等出纸');
+  }catch(e){ log('打印失败：'+e.message); toast('打印失败：'+e.message); }
+  finally{ busy=false; setStatus(writeChar?'已连接':'未连接', writeChar?'ok':'idle'); }
+}
+const printWidthCompare=()=>printSpecial(drawWidthCompare, 118, '宽度对比 118/112/96');
+const printHalfSplit  =()=>printSpecial(drawHalfSplit,   118, '分半测宽（左半黑右半白）');
+function loadFile(f){
+  const img=new Image();
+  img.onload=()=>{ const w=+$('width').value*8, h=Math.max(1,Math.round(img.height*w/img.width));
+    preview.width=w; preview.height=h; const ctx=preview.getContext('2d');
+    ctx.fillStyle='#fff'; ctx.fillRect(0,0,w,h); ctx.drawImage(img,0,0,w,h);
+    stampBadge(w); };
+  img.src=URL.createObjectURL(f);
+}
+/* 左上角档位大字：纸上一眼认出这张是哪个行宽打的 */
+function stampBadge(w){
+  const ctx=preview.getContext('2d');
+  const b=Math.round(w/8);
+  const fs=Math.max(12,Math.round(w/26));
+  ctx.save();
+  ctx.font='bold '+fs+'px sans-serif';
+  ctx.textAlign='left'; ctx.textBaseline='top';
+  const tw=ctx.measureText(b+'B/'+w+'dot').width;
+  ctx.fillStyle='#fff'; ctx.fillRect(4,4,tw+10,fs+8);
+  ctx.fillStyle='#000'; ctx.fillText(b+'B/'+w+'dot', 9, 8);
+  ctx.restore();
+}
+/* --- 分半测宽：左半黑 / 右半白，黑块右缘贴着纸右缘 => 打印头宽度 = 黑块右缘 --- */
+function drawHalfSplit(){
+  const W=118*8, H=70;
+  preview.width=W; preview.height=H;
+  const ctx=preview.getContext('2d');
+  ctx.fillStyle='#fff'; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#000';
+  ctx.textAlign='left'; ctx.textBaseline='top';
+  ctx.font='bold 24px sans-serif';
+  ctx.fillText('LEFT BLACK / RIGHT WHITE  (半幅=472dot)', 6, 4);
+  ctx.fillRect(0, 38, W/2, 26);
+}
+/* --- 宽度对比：同页竖排三档，右缘齐平那档即真实行宽 --- */
+function drawWidthCompare(){
+  const list=[118,112,96];
+  const W=118*8, segRows=92, H=list.length*segRows;
+  preview.width=W; preview.height=H;
+  const ctx=preview.getContext('2d');
+  ctx.fillStyle='#fff'; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#000';
+  list.forEach((b,i)=>{
+    const y0=i*segRows;
+    ctx.textAlign='left'; ctx.textBaseline='top';
+    ctx.font='bold 34px sans-serif';
+    ctx.fillText(b+'B  = '+(b*8)+' dot', 6, y0+4);
+    ctx.fillRect(0, y0+46, b*8, 40);
+  });
+}
+
+/* ==========================================================================
+   绑定
+   ========================================================================== */
+$('connect').onclick=connect;
+$('probe').onclick=probe;
+$('print').onclick=printImage;
+$('feed').onclick=feedOnly;
+$('test').onclick=drawTest;
+$('calib').onclick=drawCalibration;
+$('wcmp').onclick=printWidthCompare;
+$('half').onclick=printHalfSplit;
+$('qcap').onclick=()=>queryA5(0x01,0x01).then(r=>log('能力：'+(r?hex(r.args):'无回应')));
+$('qver').onclick=()=>queryA5(0x01,0x15).then(r=>log('版本：'+(r?(firstText(r.args)||hex(r.args)):'无回应')));
+$('qsn').onclick =()=>queryA5(0x01,0x02).then(r=>log('SN：'+(r?(firstText(r.args)||hex(r.args)):'无回应')));
+$('qbat').onclick=()=>queryA5(0x01,0x0B).then(r=>{ if(!r) return log('电量：无回应');
+  const v=parseTlv(r.args)[0x01]; log('电量：'+(v&&v.length>=2?(((v[0]|(v[1]<<8))/10).toFixed(0)+'%'):hex(r.args))); });
+$('file').onchange=e=>{ if(e.target.files[0]) loadFile(e.target.files[0]); };
+$('width').onchange=drawTest;
+$('copy').onclick=async()=>{ try{ await navigator.clipboard.writeText(logEl.textContent); toast('日志已复制'); }catch(e){ toast('复制失败，请手动全选'); } };
+$('clear').onclick=()=>{ logEl.textContent=''; };
+drawCalibration();
+log('就绪。顺序：①关手机蓝牙 ②连接打印机 ③探测 A5 ④「宽度对比」定行宽 ⑤打印。');
+log('A5 帧头 A5 01，CRC 种子 0x35769521（zlib 语义），尾字节 5A。');
+log('P3S = 3寸/80mm/300dpi → 理论行宽 944 点 = 118 字节；纵向 1 点 = 0.08472mm。');
+</script>
+</body>
+</html>
