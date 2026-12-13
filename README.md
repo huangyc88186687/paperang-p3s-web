@@ -1,5 +1,8 @@
 # Paperang P3S 网页打印机
 
+![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
+![Protocol: A5](https://img.shields.io/badge/protocol-A5%20%7C%20Web%20Bluetooth-blue.svg)
+
 用浏览器直接控制 **Paperang / 喵喵机 P3S** 错题打印机打印图片，全程不装 App、不用电脑客户端。
 
 纯前端单文件页面，基于 **Web Bluetooth**，Chrome / Edge 打开即用。
