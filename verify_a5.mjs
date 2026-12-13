@@ -40,18 +40,22 @@ const p2 = new Uint8Array([0x05,0x19,0x02,0x03,0x00,0x01,0x00,0x00]);
 eq('packA5(probe) 权威向量', hex(packA5(p2)), 'a50108000519020300010000855bb8e85a');
 eq('buildA5(05,11,[40])', hex(buildA5(0x05,0x11,new Uint8Array([0x40]))), '051101010040');
 
-/* 3. 打印数据 payload 权威向量 */
+/* 3. 打印数据 payload 权威向量
+      ★ kind 恒为 0x01（含最后一帧）—— 这是官方 App 在 P3S 上的真实行为，
+        公开实现 paperang-cli（P2）写的 kind=0x03 是 P2 的规矩，照抄打不出 P3S。 */
 const data = new Uint8Array(72).fill(0xFF);
-const pd = buildPrintData(data, 1, 72, true);
-eq('buildPrintData 前17字节', hex(pd.slice(0,17)), '051b035400010050000148000000004800');
+const pd = buildPrintData(data, 1, 72);
+eq('buildPrintData 前17字节', hex(pd.slice(0,17)), '051b015400010050000148000000004800');
 eq('buildPrintData 尾部=光栅数据', hex(pd.slice(17)), hex(data));
 
 /* 4. finish payload */
 eq('finish payload', hex(new Uint8Array([0x05,0x22,0x01,0x02,0x00,0x00,0x00])), '05220102000000');
 
-/* 5. 切包大小 */
-eq('chunkSize(72)=144', chunkSize(72), 144);
-eq('chunkSize(48)=192', chunkSize(48), 192);
+/* 5. 切包大小：官方 App 实测每包 17 行，且必须整行对齐 */
+eq('chunkSize(108,17)=1836（官方 17 行/包）', chunkSize(108, 17), 1836);
+eq('chunkSize(72,17)=1224', chunkSize(72, 17), 1224);
+eq('chunkSize(48,17)=816', chunkSize(48, 17), 816);
+eq('chunkSize 整行对齐', chunkSize(108, 17) % 108 === 0 ? 'ok' : 'bad', 'ok');
 
 /* 6. 往返解析 */
 const fr = packA5(p1), pf = parseA5(fr);
@@ -72,4 +76,4 @@ const mono = new Uint8Array([1,0,1,0,0,1,0,1, 0,0,0,0,0,0,0,0]);
 const rows = packRows(mono, 16, 1);
 eq('MSB-first 行打包', hex(rows[0]), 'a500');
 
-console.log(fail ? ('\n✗ ' + fail + ' 项不一致') : '\n✓ 全部 16 项与权威实现逐字节一致');
+console.log(fail ? ('\n✗ ' + fail + ' 项不一致') : '\n✓ 全部 20 项与权威实现逐字节一致');

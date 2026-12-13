@@ -55,7 +55,7 @@
 <div class="app">
   <header>
     <h1>错题打印机 P3S · A5 协议测试台</h1>
-    <p class="sub">P3S 走 A5 协议族（A5 01 | len | payload | CRC32 | 5A）。硬件规格 3 寸 / 80mm 纸 / 300dpi → 理论行宽 944 点 = 118 字节。Chrome / Edge，需 localhost 或 https。</p>
+    <p class="sub">P3S 走 A5 协议族（A5 01 | len | payload | CRC32 | 5A）。<b>行宽 864 点 = 108 字节</b>（官方 App 能力 JSON 里的 TPHotSpotNum=864 / PaperWidth 79）。Chrome / Edge，需 localhost 或 https。</p>
   </header>
 
   <div class="card">
@@ -90,7 +90,8 @@
     <div class="row">
       <label class="ck">行宽
         <select id="width">
-          <option value="118" selected>118 字节/行（944 点 · 80mm@300dpi ★P3S 标称）</option>
+          <option value="108" selected>108 字节/行（864 点 · ★官方 App 能力 JSON 实测）</option>
+          <option value="118">118 字节/行（944 点 · 按 80mm@300dpi 推算，偏宽）</option>
           <option value="112">112 字节/行（896 点）</option>
           <option value="104">104 字节/行（832 点）</option>
           <option value="96">96 字节/行（768 点）</option>
@@ -101,25 +102,31 @@
           <option value="48">48 字节/行（384 点 · 58mm 纸打印区）</option>
         </select>
       </label>
-      <label class="ck">浓度<input id="density" type="number" value="75" min="0" max="100" /></label>
+      <label class="ck">浓度<input id="density" type="number" value="95" min="0" max="100" />（官方 App 实测用 95）</label>
       <label class="ck">末尾走纸<input id="feedmm" type="number" value="10" min="0" max="60" /> mm</label>
     </div>
     <div class="hr"></div>
     <div class="row">
       <label class="ck">每包行数
         <select id="rowsper">
-          <option value="0" selected>自动（帧 ≤237B）</option>
-          <option value="1">1 行</option>
-          <option value="2">2 行（帧 262B）</option>
-          <option value="4">4 行（帧 498B，需固件支持大帧）</option>
+          <option value="17" selected>17 行（★官方 App 实测：1836B/包）</option>
+          <option value="34">34 行（3672B/包 · 更快）</option>
+          <option value="1">1 行（108B/包 · 极慢，仅排障）</option>
         </select>
       </label>
-      <label class="ck">包间延时<input id="gap" type="number" value="12" min="0" max="500" /> ms</label>
-      <label class="ck"><input id="waitack" type="checkbox" checked /> 逐包等打印机回应（背压）</label>
+      <label class="ck">写入方式
+        <select id="wmode">
+          <option value="without" selected>无响应 writeWithoutResponse（★官方 App 用的就是这个）</option>
+          <option value="with">有响应 write（等打印机回执）</option>
+          <option value="auto">自动（有响应优先）</option>
+        </select>
+      </label>
+      <label class="ck">包间延时<input id="gap" type="number" value="10" min="0" max="200" /> ms</label>
+      <label class="ck"><input id="waitack" type="checkbox" /> 逐包等通知（仅诊断用，默认关）</label>
     </div>
     <div class="row" style="margin-top:6px">
-      <button id="presetFast" class="btn" disabled>流畅预设（4行/包·不等回应）</button>
-      <button id="presetSafe" class="btn" disabled>稳妥预设（1行/包·等回应）</button>
+      <button id="presetFast" class="btn" disabled>丝滑预设（17行/包·官方同款·10ms）</button>
+      <button id="presetSafe" class="btn" disabled>排障预设（1行/包·有响应·25ms）</button>
       <span id="stat" class="ck" style="font-size:12px">统计：未打印</span>
     </div>
     <div class="hr"></div>
@@ -127,6 +134,7 @@
       <label class="btn">选择图片<input id="file" type="file" accept="image/*" hidden /></label>
       <button id="test" class="btn">画测试图</button>
       <button id="calib" class="btn">画校准图</button>
+      <button id="ruler" class="btn">画行号尺（查丢行）</button>
       <button id="print" class="btn btn--primary" disabled>打印这张图</button>
       <button id="feed" class="btn" disabled>只走纸</button>
     </div>
@@ -137,8 +145,9 @@
     </div>
     <div class="preview-wrap"><canvas id="preview" width="576" height="576"></canvas></div>
     <div class="note" style="margin-top:10px">
-      <b>怎么判断对错：</b>顶部黑条必须铺满纸宽（左右不出现白边），中间的正圆不能被压扁或截断。
-      P3S 标称 <b>3 寸 / 80mm 纸 / 300dpi</b>，按此推算真实行宽应为 <b>944 点 = 118 字节</b>；
+      <b>怎么判断对错：</b>① 顶部黑条必须左右都贴到纸边；② 中间的正圆必须闭合成整圆，
+      不能被切、不能发虚；③ 用「行号尺」自检，纸上应出现 1…N 的完整序号，缺号就说明丢行。
+      行宽取 <b>108 字节 = 864 点</b>（官方 App 能力 JSON：TPHotSpotNum=864 / PaperWidth 79 / OffsetStart 0）；
       纵向 1 点 = 0.08472mm（与 paperang-cli 实测标定值一致）。
     </div>
   </div>
@@ -165,7 +174,7 @@
      domain(u8) | command(u8) | kind(u8) | args_len(u16 LE) | args
    ========================================================================== */
 const A5_SEED   = 0x35769521;
-const A5_MAX    = 237;          // 单帧上限（含头尾）
+const A5_MAX    = 237;          // 老协议单帧上限（含头尾）。A5 光栅包不受此限 —— 官方 App 实测一包 1862B
 const A5_RASTER_OVERHEAD = 26;  // 打印数据帧的固定开销
 const A5_MM_PER_ROW = 0.08472;  // 走纸换算：每行约 0.08472 mm
 
@@ -260,8 +269,18 @@ function firstText(args){
   }
   return null;
 }
-/* 打印数据 payload（RawBT 风格） */
-function buildPrintData(data, chunkNumber, widthBytes, final){
+/* 打印数据 payload（RawBT 风格）
+   ★ 全部字段格式来自官方 App 真实抓包（captured_p3s_2026-12-12.log）：
+     args[0:2]   chunk_no    从 1 递增
+     args[2:4]   len+8       = raster_len + 8
+     args[4]     0x01
+     args[5]     widthByte   = 108（P3S 真实行宽 864 点）
+     args[6:10]  00 00 00 00
+     args[10:12] raster_len  = 行数 × widthByte
+     args[12:]   光栅数据
+   ★ kind：官方 App【全部帧都是 kind=1】，包括最后一帧。
+     早期版本按 paperang-cli（P2）写 final=3，实测 P3S 不认，已改回 1。 */
+function buildPrintData(data, chunkNumber, widthBytes){
   const args=new Uint8Array(12+data.length);
   const dv=new DataView(args.buffer);
   dv.setUint16(0, chunkNumber&0xFFFF, true);
@@ -269,16 +288,16 @@ function buildPrintData(data, chunkNumber, widthBytes, final){
   args[4]=0x01; args[5]=widthBytes&0xFF; args[6]=0; args[7]=0; args[8]=0; args[9]=0;
   dv.setUint16(10, data.length&0xFFFF, true);
   args.set(data,12);
-  return buildA5(0x05, 0x1B, args, final?0x03:0x01);
+  return buildA5(0x05, 0x1B, args, 1);
 }
-/* 切包：每包 rows 行光栅。帧长随行数放大，超出部分靠 BLE MTU 分片。
-   rows 省略时按 237B 上限取最大整行数。 */
-function chunkSize(widthBytes, rows, maxFrame){
-  const limit=(maxFrame||A5_MAX)-A5_RASTER_OVERHEAD;
-  const max=Math.max(widthBytes, Math.floor(limit/widthBytes)*widthBytes);
-  if(!rows) return max;
-  const want=rows*widthBytes;
-  return want<=limit ? want : max;
+/* 切包：每包 rows 行光栅，必须整行对齐（打印机按行读，错一字节就横向漂移）。
+   ★ 官方 App 实测：每包 17 行（108×17 = 1836 字节光栅，帧长 1862）。
+     帧长超过 BLE 单包 MTU 时由 Chrome 的 writeValueWithoutResponse 自动分片，
+     打印机侧按 L2CAP 重组 —— 实测官方 App 就是这么发的。
+     小包（1 行/包）会让打印机反复启停 → 又卡又吵。 */
+function chunkSize(widthBytes, rows){
+  rows=rows||17;
+  return rows*widthBytes;
 }
 
 /* ==========================================================================
@@ -370,8 +389,13 @@ async function subscribeAll(){
 }
 
 async function writeRaw(bytes){
-  try{ await writeChar.writeValueWithoutResponse(bytes); return 'wr'; }
-  catch(e){ await writeChar.writeValue(bytes); return 'w'; }
+  const mode=($('wmode')||{}).value||'auto';
+  if(mode==='without'){ await writeChar.writeValueWithoutResponse(bytes); return 'wr'; }
+  if(mode==='with'){ await writeChar.writeValue(bytes); return 'w'; }
+  // auto：优先「有响应」——ATT 层的回执才是打印机真正的消费确认，
+  // 不会像等通知那样白等 400ms。失败再退回无响应。
+  try{ await writeChar.writeValue(bytes); return 'w'; }
+  catch(e){ await writeChar.writeValueWithoutResponse(bytes); return 'wr'; }
 }
 /* 发一帧 A5，等回包 */
 async function queryA5(domain, cmd, args, kind){
@@ -530,13 +554,12 @@ async function printBitmap(rows, widthBytes, label){
   const bpr=rows.length?rows[0].length:widthBytes;
   const total=rows.reduce((s,r)=>s+r.length,0);
   const img=new Uint8Array(total); let p=0; for(const r of rows){ img.set(r,p); p+=r.length; }
-  const rowsW=+$('rowsper').value||0;
-  const maxFrame=rowsW>0 ? (A5_RASTER_OVERHEAD + rowsW*widthBytes) : A5_MAX;
-  const CH=chunkSize(widthBytes, rowsW>0?rowsW:undefined, maxFrame);
+  const rowsW=+$('rowsper').value||1;
+  const CH=chunkSize(widthBytes, rowsW);
   const frameLen=CH+A5_RASTER_OVERHEAD;
-  log('打印：'+label+'  '+bpr+' 字节/行 × '+rows.length+' 行 = '+total+' 字节，每包 '+CH+' 字节（'+(CH/bpr)+' 行，帧长 '+frameLen+'）');
+  log('打印：'+label+'  '+bpr+' 字节/行 × '+rows.length+' 行 = '+total+' 字节，每包 '+CH+' 字节（'+(CH/bpr)+' 行，帧长 '+frameLen+'）共 '+Math.ceil(total/CH)+' 包');
 
-  const density=Math.max(0,Math.min(100,+$('density').value||75));
+  const density=Math.max(0,Math.min(100,+$('density').value||95));
 
   if(proto==='legacy'){
     const CHL=Math.max(bpr, Math.floor(480/bpr)*bpr);
@@ -552,8 +575,16 @@ async function printBitmap(rows, widthBytes, label){
     return;
   }
 
-  // 浓度
-  await pushA5(buildA5(0x05,0x11,new Uint8Array([density,0x00]),0x03), 120);
+  /* 前置设置：严格照官方 App 抓包的实际参数格式。
+     抓包里官方 App 的顺序是：
+       05 2F kind=1 args=空      （纸型查询/设置）
+       05 11 kind=1 args=5F       （浓度，1 字节！不是 2 字节）
+       05 20 kind=1 args=00 00    （纸张，2 字节）
+       05 19 kind=1 args=空      （开始光栅）
+     注意 05 11 的 args 是【1 字节】，之前写成 2 字节 + kind=3 是错的。 */
+  await pushA5(buildA5(0x05,0x2F,[],1), 120);
+  await pushA5(buildA5(0x05,0x11,new Uint8Array([density]),1), 120);
+  await pushA5(buildA5(0x05,0x20,new Uint8Array([0,0]),1), 120);
   // 状态 / 开始光栅
   await pushA5(new Uint8Array([0x05,0x0F,0x01,0x00,0x00]), 260);
   await pushA5(new Uint8Array([0x05,0x19,0x01,0x00,0x00]), 260);
@@ -562,27 +593,32 @@ async function printBitmap(rows, widthBytes, label){
   let n=1;
   for(let i=0;i<img.length;i+=CH){
     const chunk=img.subarray(i, Math.min(i+CH,img.length));
-    const final=(i+CH>=img.length);
-    await pushRaster(buildPrintData(chunk,n,widthBytes,final));
+    await pushRaster(buildPrintData(chunk,n,widthBytes));
     n++;
-    if(n%20===0){ log('  已发 '+(n-1)+' 包…（回应 '+gotReplies+'）'); updateStat(); }
+    if(n%10===0){ log('  已发 '+(n-1)+'/'+Math.ceil(total/CH)+' 包…（通知 '+gotReplies+'）'); updateStat(); }
   }
   // 结束
   await pushA5(new Uint8Array([0x05,0x22,0x01,0x02,0x00,0x00,0x00]), 700);
   updateStat();
   log('A5：打印数据发完（'+n+' 包），已发送结束指令。');
 }
-/* 光栅包发送：可选背压（等打印机回应再发下一包），避免打印机来不及而丢行 */
+/* 光栅包发送。
+   ★ 关键教训：打印机【不会】为每个 05 1B 光栅包回通知。
+     早期版本在这里等通知（超时 400ms），585 个包 = 白等 4 分钟，
+     数据断流 → 打印机一行一行空转 → 打印又卡又吵、还缺行。
+     正确做法：连续推，靠 ATT 层「有响应写」拿打印机真实回执做背压，
+     再加一点点包间延时让热敏头跟得上。 */
 async function pushRaster(payload){
   const bytes=packA5(payload);
-  const before=notes.length;
   await gatt(()=>writeRaw(bytes));
   sentPackets++;
+  // 「逐包等通知」只作为诊断开关，默认关闭；超时压到 80ms，绝不阻塞流。
   if($('waitack').checked){
-    const to=Date.now()+400;
+    const before=notes.length;
+    const to=Date.now()+80;
     while(Date.now()<to){
       if(notes.length>before) break;
-      await sleep(8);
+      await sleep(4);
     }
   }
   if(notes.length>400) notes.splice(0, notes.length-300);
@@ -594,8 +630,8 @@ function updateStat(){
   if(!sentPackets){ el.textContent='统计：未打印'; return; }
   const sec=((Date.now()-t0)/1000).toFixed(1);
   const rate=(sentPackets/Math.max(0.1,sec)).toFixed(1);
-  el.textContent='统计：已发 '+sentPackets+' 包，收到 '+gotReplies+' 次回应，用时 '+sec+'s（'+rate+' 包/s）'+
-    (gotReplies<sentPackets?'  ← 回应少于包数，可能丢包':'');
+  el.textContent='统计：已发 '+sentPackets+' 包，'+sec+'s（'+rate+' 包/s）'
+    +(gotReplies?'，收到 '+gotReplies+' 次通知':'，无通知（正常：光栅包不回通知）');
 }
 async function pushLegacy(cmd, data, idx, pause){
   await gatt(()=>writeRaw(legacyFrame(cmd, data, idx)));
@@ -608,14 +644,15 @@ async function printImage(){
   const widthBytes=+$('width').value;
   try{
     const rows=rowsFromCanvas(preview, widthBytes*8);
-    await printBitmap(rows, widthBytes, '自定义');
-    // 末尾走纸：打印空白行
+    // 末尾走纸：直接接在图像后面的空白行里，一次光栅任务送完。
+    // 单独再打一次会触发第二轮进纸/预热 —— 那正是「一卡一卡 + 电机吵」的来源。
     const mm=+$('feedmm').value||0;
     if(mm>0){
       const r=Math.round(mm/A5_MM_PER_ROW);
-      log('走纸 '+mm+'mm ≈ '+r+' 行空白');
-      await printBitmap(Array.from({length:r},()=>new Uint8Array(widthBytes)), widthBytes, '走纸');
+      log('走纸 '+mm+'mm ≈ '+r+' 行空白（并入同一次打印）');
+      for(let i=0;i<r;i++) rows.push(new Uint8Array(widthBytes));
     }
+    await printBitmap(rows, widthBytes, '自定义');
     toast('已发送，请等出纸');
   }catch(e){ log('打印失败：'+e.message); toast('打印失败：'+e.message); }
   finally{ busy=false; setStatus(writeChar?'已连接':'未连接', writeChar?'ok':'idle'); }
@@ -699,7 +736,28 @@ function stampBadge(w){
   ctx.fillStyle='#000'; ctx.fillText(b+'B/'+w+'dot', 9, 8);
   ctx.restore();
 }
-/* --- 分半测宽：左半黑 / 右半白，黑块右缘贴着纸右缘 => 打印头宽度 = 黑块右缘 --- */
+/* --- 行号尺：每行左侧印一个行号 + 满宽灰条。
+   用来肉眼验证「有没有丢行」：序号必须 1,2,3… 连续，中间不能断号。
+   满宽条保证即使字看不清，也能靠条的连续性判断行是否完整。 */
+function drawRowRuler(){
+  const w=+$('width').value*8;          // 像素宽 = 点宽
+  const lineH=8;                          // 每行占 8 个点高，便于看清
+  const n=60;                             // 印 60 行
+  const h=lineH*n;
+  preview.width=w; preview.height=h;
+  const ctx=preview.getContext('2d');
+  ctx.fillStyle='#fff'; ctx.fillRect(0,0,w,h);
+  for(let i=0;i<n;i++){
+    const y=i*lineH;
+    // 行号（先写在白底上）
+    ctx.fillStyle='#000';
+    ctx.font='bold '+lineH+'px monospace';
+    ctx.textAlign='left'; ctx.textBaseline='top';
+    ctx.fillText(String(i+1), 4, y+1);
+    // 满宽细条：行号右侧一条通到底的黑线
+    ctx.fillRect(30, y+2, w-30, 2);
+  }
+}
 function drawHalfSplit(){
   const W=118*8, H=70;
   preview.width=W; preview.height=H;
@@ -737,14 +795,17 @@ $('print').onclick=printImage;
 $('feed').onclick=feedOnly;
 $('test').onclick=drawTest;
 $('calib').onclick=drawCalibration;
+$('ruler').onclick=drawRowRuler;
 $('wcmp').onclick=printWidthCompare;
 $('half').onclick=printHalfSplit;
 $('presetFast').onclick=()=>setPreset(true);
 $('presetSafe').onclick=()=>setPreset(false);
 function setPreset(fast){
-  if(fast){ $('rowsper').value='4'; $('gap').value='0';  $('waitack').checked=false; }
-  else    { $('rowsper').value='1'; $('gap').value='12'; $('waitack').checked=true;  }
-  log('已切换预设：'+(fast?'流畅 —— 4 行/包（帧 498B）、不等回应、零延时':'稳妥 —— 1 行/包（帧 144B）、逐包等回应、12ms 延时'));
+  if(fast){ $('rowsper').value='17'; $('gap').value='10'; $('waitack').checked=false; $('wmode').value='without'; }
+  else    { $('rowsper').value='1';  $('gap').value='25'; $('waitack').checked=true;  $('wmode').value='with'; }
+  log('已切换预设：'+(fast
+    ? '丝滑 —— 17 行/包（官方 App 同款 1836B）、无响应写、10ms 延时'
+    : '排障 —— 1 行/包、有响应写、25ms 延时、记录通知回应'));
 }
 $('qcap').onclick=()=>queryA5(0x01,0x01).then(r=>log('能力：'+(r?hex(r.args):'无回应')));
 $('qver').onclick=()=>queryA5(0x01,0x15).then(r=>log('版本：'+(r?(firstText(r.args)||hex(r.args)):'无回应')));
