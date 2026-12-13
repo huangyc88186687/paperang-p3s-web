@@ -62,6 +62,23 @@ console.log('尾部 CRC32(payload, 0x35769521)：' + (crcOk ? '✅ 自校验通�
 console.log('结束符 0x5A：' + (termOk ? '✅' : '❌ 实际 0x' + tail[4].toString(16)));
 console.log('帧长：官方 1862 / 我的 ' + mine.length + (mine.length === 1862 ? ' ✅' : ' ❌'));
 
+/* 浏览器默认切法：4 行/包（帧长 458 ≤ Chrome 单次写上限 512）
+   —— 把 17 行拆成 4 行一段，每段仍是一个完整合法的 A5 帧 */
+const CHUNK = 4 * 108;
+let ok4 = 0, tot4 = 0;
+for (let i = 0; i < raster.length; i += CHUNK) {
+  const part = raster.subarray(i, Math.min(i + CHUNK, raster.length));
+  const f = packA5(buildPrintData(part, 1, 108));
+  tot4++;
+  const flen = f[2] | (f[3] << 8);
+  const p = f.subarray(4, 4 + flen);
+  const c = (f[4 + flen] | (f[5 + flen] << 8) | (f[6 + flen] << 16) | (f[7 + flen] << 24)) >>> 0;
+  if (c === (crcA5(p) >>> 0) && f[f.length - 1] === 0x5A) ok4++;
+  if (f.length > 512) { console.log('❌ 4 行/包的帧长 ' + f.length + ' 超过 512'); break; }
+}
+console.log('4 行/包（浏览器默认切法）：' + tot4 + ' 帧，帧长 ' + (CHUNK + 26) + ' 字节，CRC+5A 全对 ' + ok4 + ' 个 '
+  + (ok4 === tot4 ? '✅' : '❌'));
+
 if (diff === 0 && vec.length === 1857 && crcOk && termOk && mine.length === 1862) {
   console.log('\n✓ 与官方 App 打印帧逐字节一致');
 } else {
